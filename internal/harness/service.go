@@ -14,20 +14,29 @@ import (
 
 // Service implements all Pawn Harness operations shared by CLI and MCP transports.
 type Service struct {
-	dbPath  string
-	mu      sync.Mutex
-	store   *Store
-	policy  Policy
-	guard   Guard
-	fixture ShopFixture
+	dbPath       string
+	mu           sync.Mutex
+	store        *Store
+	policy       Policy
+	guard        Guard
+	fixture      ShopFixture
+	modelTimeout time.Duration
 }
 
 // NewService creates a Service backed by the SQLite file at dbPath.
 // If dbPath is empty, DefaultDBPath() is resolved when storage is first accessed.
 func NewService(dbPath string) *Service {
 	return &Service{
-		dbPath: strings.TrimSpace(dbPath),
+		dbPath:       strings.TrimSpace(dbPath),
+		modelTimeout: ModelDefaultTimeout,
 	}
+}
+
+func (s *Service) effectiveModelTimeout() time.Duration {
+	if s.modelTimeout > 0 {
+		return s.modelTimeout
+	}
+	return ModelDefaultTimeout
 }
 
 // Close closes any opened database handle.
@@ -64,7 +73,7 @@ func (s *Service) ensureStore(ctx context.Context) (*Store, error) {
 	return s.store, nil
 }
 
-// Capabilities reports static offline capabilities, fixture name, and operational limits.
+// Capabilities reports static offline capabilities, fixture name, opt-in local model policy availability, and operational limits.
 func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (CapabilitiesResult, error) {
 	return CapabilitiesResult{
 		SchemaVersion:       SchemaVersion,
@@ -72,6 +81,9 @@ func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (Capabi
 		Mode:                FixtureMode,
 		Deterministic:       true,
 		OfflineOnly:         true,
+		DefaultPolicy:       PolicyFixture,
+		SupportedPolicies:   []string{PolicyFixture, PolicyModel},
+		ModelPolicy:         modelCapabilitiesFromEnv(s.effectiveModelTimeout()),
 		Operations:          []string{"capabilities", "assign", "observe", "intervene", "review", "events"},
 		SupportedObjectives: []string{ObjectiveBuyBread},
 		Limits: Limits{
@@ -85,8 +97,8 @@ func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (Capabi
 	}, nil
 }
 
-// Assign starts a new deterministic offline synthetic shop run, steps automatically,
-// withholds via guard when gold is unknown, and commits run+events+idempotency atomically.
+// Assign starts a new synthetic shop run (default deterministic fixture or opt-in local model policy),
+// steps automatically, withholds via guard when gold is unknown, and commits run+events+idempotency atomically.
 func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, error) {
 	reqID := strings.TrimSpace(req.RequestID)
 	if reqID == "" || len(reqID) > MaxRequestIDLength {
@@ -104,6 +116,15 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		return RunState{}, DeniedError("objective not permitted by fixture")
 	}
 
+	policy := strings.TrimSpace(req.Policy)
+	switch policy {
+	case "", PolicyFixture:
+		policy = PolicyFixture
+	case PolicyModel:
+	default:
+		return RunState{}, InvalidError("policy must be 'fixture' or 'model'")
+	}
+
 	maxDecisions := DefaultMaxDecisions
 	if req.MaxDecisions != nil {
 		if *req.MaxDecisions < MinMaxDecisions || *req.MaxDecisions > MaxMaxDecisions {
@@ -117,16 +138,23 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		return RunState{}, err
 	}
 
+	// Preserve exact v1 canonical hash for default fixture requests so upgraded DB retries match.
+	hashPolicy := ""
+	if policy != PolicyFixture {
+		hashPolicy = policy
+	}
 	reqHash := hashCanonical(struct {
 		Operation    string `json:"operation"`
 		CharacterID  string `json:"character_id"`
 		Objective    string `json:"objective"`
 		MaxDecisions int    `json:"max_decisions"`
+		Policy       string `json:"policy,omitempty"`
 	}{
 		Operation:    "assign",
 		CharacterID:  charID,
 		Objective:    objective,
 		MaxDecisions: maxDecisions,
+		Policy:       hashPolicy,
 	})
 
 	var result RunState
@@ -140,9 +168,21 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 				if uErr := json.Unmarshal([]byte(existing.ResponseJSON), &result); uErr != nil {
 					return UnavailableError("storage unavailable")
 				}
+				if result.Policy == "" {
+					result.Policy = PolicyFixture
+				}
 				return nil
 			}
 			return ConflictError("conflicting reuse of request_id")
+		}
+
+		var modelID string
+		if policy == PolicyModel {
+			cfg, cfgErr := LoadModelConfig()
+			if cfgErr != nil {
+				return cfgErr
+			}
+			modelID = cfg.ModelID
 		}
 
 		runID, err := newRunID()
@@ -158,27 +198,41 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 			CharacterID:  charID,
 			Objective:    objective,
 			Fixture:      FixtureName,
+			Policy:       policy,
+			ModelID:      modelID,
 			Decisions:    0,
 			MaxDecisions: maxDecisions,
 			Commands:     0,
 			State:        NewInitialShopState(),
 		}
 
+		assignData := map[string]any{
+			"origin":        OriginSupervisor,
+			"character_id":  charID,
+			"objective":     objective,
+			"fixture":       FixtureName,
+			"policy":        policy,
+			"max_decisions": maxDecisions,
+		}
+		if modelID != "" {
+			assignData["model_id"] = modelID
+		}
 		pending := []PendingEvent{
 			{
 				Type:    EventRunAssigned,
 				Actor:   ActorSupervisor,
 				Summary: "assigned objective to character",
-				Data: map[string]any{
-					"character_id":  charID,
-					"objective":     objective,
-					"fixture":       FixtureName,
-					"max_decisions": maxDecisions,
-				},
+				Data:    assignData,
 			},
 		}
 
-		step := stepFixture(s.policy, s.guard, s.fixture, &run)
+		var step StepResult
+		if policy == PolicyModel {
+			// Unknown gold on assignment MUST skip model generation entirely.
+			step = stepModelUnknownGold(&run)
+		} else {
+			step = stepFixture(s.policy, s.guard, s.fixture, &run)
+		}
 		pending = append(pending, step.Events...)
 
 		if err := insertRun(ctx, conn, run, now); err != nil {
@@ -241,8 +295,11 @@ func (s *Service) Observe(ctx context.Context, req ObserveRequest) (RunState, er
 	return result, nil
 }
 
-// Intervene records a supervisor gold observation, steps the deterministic fixture,
-// and commits transition+events+idempotency in one atomic transaction.
+// Intervene records a supervisor gold observation, steps the configured run policy
+// (deterministic fixture or local model), and commits transition+events+idempotency atomically.
+// For model runs, local HTTP inference runs outside any SQLite transaction so storage
+// locks are not held across network I/O; optimistic revision checks inside BEGIN IMMEDIATE
+// still enforce single-writer state transitions.
 func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState, error) {
 	runID := strings.TrimSpace(req.RunID)
 	if runID == "" || len(runID) > MaxRunIDLength {
@@ -282,6 +339,73 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 		Gold:             goldVal,
 	})
 
+	// Phase 1: Read-only preflight to serve committed idempotent retries immediately,
+	// reject invalid/stale requests before any model call, and inspect the persisted policy.
+	var replayed bool
+	var replayedResult RunState
+	var preRun RunState
+	err = store.withReadTx(ctx, func(conn *sql.Conn) error {
+		existing, err := getIdempotencyRecord(ctx, conn, reqID)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			if existing.Operation == "intervene" && existing.RunID == runID && existing.RequestHash == reqHash {
+				if uErr := json.Unmarshal([]byte(existing.ResponseJSON), &replayedResult); uErr != nil {
+					return UnavailableError("storage unavailable")
+				}
+				if replayedResult.Policy == "" {
+					replayedResult.Policy = PolicyFixture
+				}
+				replayed = true
+				return nil
+			}
+			return ConflictError("conflicting reuse of request_id")
+		}
+
+		run, err := getRun(ctx, conn, runID)
+		if err != nil {
+			return err
+		}
+		if err := validateInterveneRun(run, expectedRev); err != nil {
+			return err
+		}
+		preRun = *run
+		return nil
+	})
+	if err != nil {
+		return RunState{}, SanitizeError(err)
+	}
+	if replayed {
+		return replayedResult, nil
+	}
+
+	if preRun.Policy != PolicyModel {
+		return s.interveneFixture(ctx, store, runID, reqID, reqHash, expectedRev, goldVal)
+	}
+
+	// Validate operator model config and ensure the loaded model matches the run's pinned model_id.
+	cfg, cfgErr := LoadModelConfig()
+	if cfgErr != nil {
+		return RunState{}, SanitizeError(cfgErr)
+	}
+	if preRun.ModelID == "" || cfg.ModelID != preRun.ModelID {
+		return RunState{}, UnavailableError("configured model_id does not match run pinned model_id")
+	}
+
+	// Phase 2: Execute bounded local inference outside any SQLite transaction.
+	g := goldVal
+	evalState := preRun.State
+	evalState.GoldKnown = true
+	evalState.Gold = &g
+	nextStep := preRun.Decisions + 1
+
+	attempt, err := InvokeLocalModel(ctx, cfg, nextStep, evalState, s.effectiveModelTimeout())
+	if err != nil {
+		return RunState{}, SanitizeError(err)
+	}
+
+	// Phase 3: Atomically re-check idempotency and revision under BEGIN IMMEDIATE, then commit.
 	var result RunState
 	err = store.withWriteTx(ctx, func(conn *sql.Conn) error {
 		existing, err := getIdempotencyRecord(ctx, conn, reqID)
@@ -293,6 +417,9 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 				if uErr := json.Unmarshal([]byte(existing.ResponseJSON), &result); uErr != nil {
 					return UnavailableError("storage unavailable")
 				}
+				if result.Policy == "" {
+					result.Policy = PolicyFixture
+				}
 				return nil
 			}
 			return ConflictError("conflicting reuse of request_id")
@@ -302,17 +429,97 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 		if err != nil {
 			return err
 		}
-		if run == nil {
-			return InvalidError("run not found")
+		if err := validateInterveneRun(run, expectedRev); err != nil {
+			return err
 		}
-		if run.Status == StatusSucceeded || run.Status == StatusExhausted {
-			return ConflictError("run is already completed")
+		if run.Policy != PolicyModel || run.ModelID != preRun.ModelID {
+			return ConflictError("run policy changed concurrently")
 		}
-		if run.Revision != expectedRev {
-			return ConflictError("stale expected_revision")
+
+		lastSeq, err := getLastEventSeq(ctx, conn, runID)
+		if err != nil {
+			return err
 		}
-		if run.Decisions >= run.MaxDecisions {
-			return ConflictError("decision budget exhausted")
+
+		prevRev := run.Revision
+		run.Revision = prevRev + 1
+		goldCopy := goldVal
+		run.State.GoldKnown = true
+		run.State.Gold = &goldCopy
+
+		pending := []PendingEvent{
+			{
+				Type:    EventSupervisorObserved,
+				Actor:   ActorSupervisor,
+				Summary: "supervisor recorded observed gold",
+				Data: map[string]any{
+					"origin":            OriginSupervisor,
+					"gold":              goldVal,
+					"expected_revision": expectedRev,
+				},
+			},
+		}
+
+		step := stepModelWithAttempt(s.guard, s.fixture, run, attempt)
+		pending = append(pending, step.Events...)
+
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		if err := updateRun(ctx, conn, *run, prevRev, now); err != nil {
+			return err
+		}
+		if err := insertEvents(ctx, conn, run.RunID, run.Revision, lastSeq, pending, now); err != nil {
+			return err
+		}
+
+		respBytes, err := json.Marshal(*run)
+		if err != nil {
+			return UnavailableError("storage unavailable")
+		}
+		if err := insertIdempotencyRecord(ctx, conn, idempotencyRecord{
+			RequestID:    reqID,
+			Operation:    "intervene",
+			RunID:        run.RunID,
+			RequestHash:  reqHash,
+			ResponseJSON: string(respBytes),
+		}, now); err != nil {
+			return err
+		}
+
+		result = *run
+		return nil
+	})
+	if err != nil {
+		return RunState{}, SanitizeError(err)
+	}
+	return result, nil
+}
+
+func (s *Service) interveneFixture(ctx context.Context, store *Store, runID, reqID, reqHash string, expectedRev, goldVal int) (RunState, error) {
+	var result RunState
+	err := store.withWriteTx(ctx, func(conn *sql.Conn) error {
+		existing, err := getIdempotencyRecord(ctx, conn, reqID)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			if existing.Operation == "intervene" && existing.RunID == runID && existing.RequestHash == reqHash {
+				if uErr := json.Unmarshal([]byte(existing.ResponseJSON), &result); uErr != nil {
+					return UnavailableError("storage unavailable")
+				}
+				if result.Policy == "" {
+					result.Policy = PolicyFixture
+				}
+				return nil
+			}
+			return ConflictError("conflicting reuse of request_id")
+		}
+
+		run, err := getRun(ctx, conn, runID)
+		if err != nil {
+			return err
+		}
+		if err := validateInterveneRun(run, expectedRev); err != nil {
+			return err
 		}
 
 		lastSeq, err := getLastEventSeq(ctx, conn, runID)
@@ -332,6 +539,7 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 				Actor:   ActorSupervisor,
 				Summary: "supervisor recorded observed gold",
 				Data: map[string]any{
+					"origin":            OriginSupervisor,
 					"gold":              goldVal,
 					"expected_revision": expectedRev,
 				},
@@ -370,6 +578,22 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 		return RunState{}, SanitizeError(err)
 	}
 	return result, nil
+}
+
+func validateInterveneRun(run *RunState, expectedRev int) error {
+	if run == nil {
+		return InvalidError("run not found")
+	}
+	if run.Status == StatusSucceeded || run.Status == StatusExhausted {
+		return ConflictError("run is already completed")
+	}
+	if run.Revision != expectedRev {
+		return ConflictError("stale expected_revision")
+	}
+	if run.Decisions >= run.MaxDecisions {
+		return ConflictError("decision budget exhausted")
+	}
+	return nil
 }
 
 // Review returns the current run state together with its complete ordered trace.

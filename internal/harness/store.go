@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	dbSchemaVersion  = 2
 	sqliteBusyCode   = 5
 	sqliteLockedCode = 6
 	busyRetryBudget  = 5 * time.Second
@@ -164,22 +165,25 @@ func (s *Store) init(ctx context.Context) error {
 		if err := conn.QueryRowContext(ctx, "PRAGMA user_version;").Scan(&userVersion); err != nil {
 			return err
 		}
-		if userVersion > SchemaVersion {
+		if userVersion > dbSchemaVersion {
 			return UnavailableError("unsupported storage schema version")
 		}
 
 		if _, err := conn.ExecContext(ctx, schemaV1SQL); err != nil {
 			return err
 		}
+		if err := migrateRunsPolicyColumns(ctx, conn); err != nil {
+			return err
+		}
 		if _, err := conn.ExecContext(
 			ctx,
 			`INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', ?);`,
-			fmt.Sprintf("%d", SchemaVersion),
+			fmt.Sprintf("%d", dbSchemaVersion),
 		); err != nil {
 			return err
 		}
-		if userVersion == 0 {
-			if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d;", SchemaVersion)); err != nil {
+		if userVersion < dbSchemaVersion {
+			if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d;", dbSchemaVersion)); err != nil {
 				return err
 			}
 		}
@@ -332,6 +336,45 @@ func insertIdempotencyRecord(ctx context.Context, conn *sql.Conn, rec idempotenc
 	return err
 }
 
+func migrateRunsPolicyColumns(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, "PRAGMA table_info(runs);")
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	if !cols["policy"] {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN policy TEXT NOT NULL DEFAULT 'fixture';`); err != nil {
+			return err
+		}
+	}
+	if !cols["model_id"] {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN model_id TEXT NOT NULL DEFAULT '';`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func insertRun(ctx context.Context, conn *sql.Conn, run RunState, now string) error {
 	goldKnown := 0
 	var gold any
@@ -339,14 +382,18 @@ func insertRun(ctx context.Context, conn *sql.Conn, run RunState, now string) er
 		goldKnown = 1
 		gold = *run.State.Gold
 	}
+	policy := run.Policy
+	if policy == "" {
+		policy = PolicyFixture
+	}
 	_, err := conn.ExecContext(
 		ctx,
 		`INSERT INTO runs(
-			run_id, revision, status, character_id, objective, fixture,
+			run_id, revision, status, character_id, objective, fixture, policy, model_id,
 			decisions, max_decisions, commands, reason,
 			gold_known, gold, bread, bread_price, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		run.RunID, run.Revision, run.Status, run.CharacterID, run.Objective, run.Fixture,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.RunID, run.Revision, run.Status, run.CharacterID, run.Objective, run.Fixture, policy, run.ModelID,
 		run.Decisions, run.MaxDecisions, run.Commands, run.Reason,
 		goldKnown, gold, run.State.Bread, run.State.BreadPrice, now, now,
 	)
@@ -389,13 +436,13 @@ func getRun(ctx context.Context, conn *sql.Conn, runID string) (*RunState, error
 	var gold sql.NullInt64
 	err := conn.QueryRowContext(
 		ctx,
-		`SELECT run_id, revision, status, character_id, objective, fixture,
+		`SELECT run_id, revision, status, character_id, objective, fixture, policy, model_id,
 		        decisions, max_decisions, commands, reason,
 		        gold_known, gold, bread, bread_price
 		 FROM runs WHERE run_id = ?`,
 		runID,
 	).Scan(
-		&run.RunID, &run.Revision, &run.Status, &run.CharacterID, &run.Objective, &run.Fixture,
+		&run.RunID, &run.Revision, &run.Status, &run.CharacterID, &run.Objective, &run.Fixture, &run.Policy, &run.ModelID,
 		&run.Decisions, &run.MaxDecisions, &run.Commands, &run.Reason,
 		&goldKnown, &gold, &run.State.Bread, &run.State.BreadPrice,
 	)
@@ -404,6 +451,9 @@ func getRun(ctx context.Context, conn *sql.Conn, runID string) (*RunState, error
 	}
 	if err != nil {
 		return nil, err
+	}
+	if run.Policy == "" {
+		run.Policy = PolicyFixture
 	}
 	run.State.GoldKnown = goldKnown == 1
 	if run.State.GoldKnown && gold.Valid {

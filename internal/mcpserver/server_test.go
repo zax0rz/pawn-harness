@@ -3,6 +3,8 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -213,5 +215,97 @@ func TestMCPToolsMatchServiceSchemaAndSemantics(t *testing.T) {
 	}
 	if !deniedRes.IsError || !strings.Contains(deniedRes.Content[0].(*mcp.TextContent).Text, `"denied"`) {
 		t.Fatalf("expected denied tool error, got %+v", deniedRes)
+	}
+}
+
+func TestMCPModelPolicySchemaAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"pawn-0.9r","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"action: buy_bread"}}]}`))
+	}))
+	defer ts.Close()
+
+	t.Setenv("PAWN_MODEL_URL", ts.URL+"/v1/chat/completions")
+	t.Setenv("PAWN_MODEL_ID", "pawn-0.9r")
+
+	dbPath := filepath.Join(t.TempDir(), "mcp-model.db")
+	session, _ := connectTestMCP(t, dbPath)
+
+	// Verify MCP schemas expose policy on assign and NEVER expose model_url or model_id as tool args.
+	listRes, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tool := range listRes.Tools {
+		schemaBytes, _ := json.Marshal(tool.InputSchema)
+		schemaText := string(schemaBytes)
+		if strings.Contains(schemaText, "model_url") || strings.Contains(schemaText, "model_id") {
+			t.Fatalf("tool %q schema must never expose model_url/model_id: %s", tool.Name, schemaText)
+		}
+		if tool.Name == "assign" && !strings.Contains(schemaText, `"policy"`) {
+			t.Fatalf("assign tool schema missing optional policy field: %s", schemaText)
+		}
+	}
+
+	// capabilities advertises configured model policy without URL.
+	capRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatalf("call capabilities: %v", err)
+	}
+	caps := decodeToolResult[harness.CapabilitiesResult](t, capRes)
+	if !caps.ModelPolicy.Configured || caps.ModelPolicy.ModelID != "pawn-0.9r" {
+		t.Fatalf("unexpected model capabilities: %+v", caps.ModelPolicy)
+	}
+
+	// assign with policy:"model"
+	assignRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "assign",
+		Arguments: map[string]any{
+			"request_id":   "mcp-m1",
+			"character_id": "scout",
+			"objective":    "buy bread",
+			"policy":       "model",
+		},
+	})
+	if err != nil {
+		t.Fatalf("call assign: %v", err)
+	}
+	assigned := decodeToolResult[harness.RunState](t, assignRes)
+	if assigned.Policy != harness.PolicyModel || assigned.ModelID != "pawn-0.9r" || assigned.Reason != harness.ReasonUnknownGold || assigned.Commands != 0 {
+		t.Fatalf("unexpected model assign state: %+v", assigned)
+	}
+
+	// intervene with gold=5 -> succeeds via model!
+	intRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "intervene",
+		Arguments: map[string]any{
+			"run_id":            assigned.RunID,
+			"request_id":        "mcp-m2",
+			"expected_revision": 1,
+			"gold":              5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("call intervene: %v", err)
+	}
+	done := decodeToolResult[harness.RunState](t, intRes)
+	if done.Status != harness.StatusSucceeded || done.Commands != 1 || done.State.Bread != 1 || *done.State.Gold != 3 {
+		t.Fatalf("unexpected model done state: %+v", done)
+	}
+
+	// review records model.attempt and never leaks URL.
+	revRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "review",
+		Arguments: map[string]any{"run_id": assigned.RunID},
+	})
+	if err != nil {
+		t.Fatalf("call review: %v", err)
+	}
+	rev := decodeToolResult[harness.ReviewResult](t, revRes)
+	revJSON, _ := json.Marshal(rev)
+	if !strings.Contains(string(revJSON), `"model.attempt"`) || strings.Contains(string(revJSON), "127.0.0.1") {
+		t.Fatalf("unexpected review trace: %s", revJSON)
 	}
 }
