@@ -24,3 +24,7 @@ Read `events` with `{"run_id":"RUN","after":0,"limit":25}`. Save `next_cursor` a
 The CLI prints JSON on stdout. Status zero means the operation completed, including a normal hold. Errors have an `error` object with `code` and `message`. Exit statuses are 2 for invalid input, 3 for a denied objective, 4 for conflict and 5 for storage unavailable. MCP clients should check protocol errors and the tool error flag before reading structured results.
 
 Without `PAWN_DB` the database is in the platform user configuration directory under `pawn-harness/state.db`. Use a private directory. The database persists until the owner removes it. It is a local fixture store with no encryption or tenant isolation.
+
+## Optional inference
+
+`assign` accepts `policy` set to `fixture` (default) or `model`. Query `capabilities` for policy configuration. Only the scripted fixture is deterministic by contract. A successful configuration check does not establish provider availability. See [model setup](model.md) for the endpoint, sample supervisor and concurrency limits.

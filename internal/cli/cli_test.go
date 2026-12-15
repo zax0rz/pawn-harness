@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -166,5 +168,75 @@ func TestCLIErrorExitMappingAndInputValidation(t *testing.T) {
 	}
 	if strings.Contains(out, dirPath) || strings.Contains(stderr, dirPath) || strings.Contains(strings.ToLower(out), "sqlite") {
 		t.Fatalf("leaked internal storage details: out=%s stderr=%s", out, stderr)
+	}
+}
+
+func TestCLIModelPolicyAndRejectsModelURLArgs(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"pawn-0.9r","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"buy_bread"}}]}`))
+	}))
+	defer ts.Close()
+
+	dbPath := filepath.Join(t.TempDir(), "cli-model.db")
+	svc := harness.NewService(dbPath)
+	defer func() { _ = svc.Close() }()
+
+	// Client MUST NOT be allowed to pass model_url or model_id in assign JSON.
+	code, out, _ := runCLI(t, svc, []string{"assign", "--json"}, `{"request_id":"bad-url","character_id":"scout","objective":"buy bread","policy":"model","model_url":"http://127.0.0.1:8080/v1/chat/completions"}`)
+	if code != 2 || !strings.Contains(out, `"invalid"`) {
+		t.Fatalf("expected exit 2 rejecting model_url arg, got code=%d out=%s", code, out)
+	}
+
+	// Invalid policy name -> exit 2.
+	code, out, _ = runCLI(t, svc, []string{"assign", "--json"}, `{"request_id":"bad-pol","character_id":"scout","objective":"buy bread","policy":"other"}`)
+	if code != 2 || !strings.Contains(out, `"invalid"`) {
+		t.Fatalf("expected exit 2 rejecting invalid policy, got code=%d out=%s", code, out)
+	}
+
+	// Unconfigured model env -> exit 5 unavailable.
+	t.Setenv("PAWN_MODEL_URL", "")
+	t.Setenv("PAWN_MODEL_ID", "")
+	code, out, _ = runCLI(t, svc, []string{"assign", "--json"}, `{"request_id":"unconf","character_id":"scout","objective":"buy bread","policy":"model"}`)
+	if code != 5 || !strings.Contains(out, `"unavailable"`) {
+		t.Fatalf("expected exit 5 when model unconfigured, got code=%d out=%s", code, out)
+	}
+
+	// Configured via operator env -> full assign + intervene + review works cleanly without leaking URL.
+	t.Setenv("PAWN_MODEL_URL", ts.URL+"/v1/chat/completions")
+	t.Setenv("PAWN_MODEL_ID", "pawn-0.9r")
+
+	code, out, _ = runCLI(t, svc, []string{"capabilities", "--json"}, `{}`)
+	if code != 0 || !strings.Contains(out, `"configured":true`) || strings.Contains(out, "127.0.0.1") {
+		t.Fatalf("unexpected capabilities output: code=%d out=%s", code, out)
+	}
+
+	code, out, _ = runCLI(t, svc, []string{"assign", "--json"}, `{"request_id":"cm1","character_id":"scout","objective":"buy bread","policy":"model"}`)
+	if code != 0 {
+		t.Fatalf("model assign failed: code=%d out=%s", code, out)
+	}
+	var assigned harness.RunState
+	if err := json.Unmarshal([]byte(out), &assigned); err != nil {
+		t.Fatalf("unmarshal assign: %v", err)
+	}
+	if assigned.Policy != harness.PolicyModel || assigned.ModelID != "pawn-0.9r" || assigned.Status != harness.StatusBlocked || assigned.Reason != harness.ReasonUnknownGold {
+		t.Fatalf("unexpected model assign state: %+v", assigned)
+	}
+
+	code, out, _ = runCLI(t, svc, []string{"intervene", "--json"}, `{"run_id":"`+assigned.RunID+`","request_id":"cm2","expected_revision":1,"gold":5}`)
+	if code != 0 {
+		t.Fatalf("model intervene failed: code=%d out=%s", code, out)
+	}
+	var done harness.RunState
+	if err := json.Unmarshal([]byte(out), &done); err != nil {
+		t.Fatalf("unmarshal intervene: %v", err)
+	}
+	if done.Status != harness.StatusSucceeded || done.Commands != 1 || done.State.Bread != 1 {
+		t.Fatalf("unexpected model done state: %+v", done)
+	}
+
+	code, out, _ = runCLI(t, svc, []string{"review", "--json"}, `{"run_id":"`+assigned.RunID+`"}`)
+	if code != 0 || !strings.Contains(out, `"model.attempt"`) || strings.Contains(out, "127.0.0.1") {
+		t.Fatalf("unexpected model review output: code=%d out=%s", code, out)
 	}
 }

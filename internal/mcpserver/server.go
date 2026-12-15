@@ -25,12 +25,12 @@ func New(svc *harness.Service, logOut io.Writer) *mcp.Server {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "capabilities",
-		Description: "Discover supported offline harness operations, deterministic fixture name, and operational limits.",
+		Description: "Discover supported harness operations, deterministic fixture metadata, opt-in local model policy availability, and operational limits.",
 	}, svc.Capabilities)
 
 	registerTool(server, &mcp.Tool{
 		Name:        "assign",
-		Description: "Start a deterministic offline synthetic shop run, step once automatically, and return run state.",
+		Description: "Start a synthetic shop run (default deterministic fixture or opt-in local model policy), step once automatically, and return run state.",
 	}, svc.Assign)
 
 	registerTool(server, &mcp.Tool{
@@ -40,7 +40,7 @@ func New(svc *harness.Service, logOut io.Writer) *mcp.Server {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "intervene",
-		Description: "Record a supervisor gold observation, resume the deterministic shop fixture, and return updated run state.",
+		Description: "Record a supervisor gold observation, resume the run under its persisted policy, and return updated run state.",
 	}, svc.Intervene)
 
 	registerTool(server, &mcp.Tool{

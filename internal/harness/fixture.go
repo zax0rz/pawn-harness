@@ -190,6 +190,7 @@ func stepFixture(policy Policy, guard Guard, fixture ShopFixture, run *RunState)
 	verdict := guard.Evaluate(dec, run.State)
 	if !verdict.Allowed {
 		guardData := map[string]any{
+			"origin": OriginGuard,
 			"action": dec.Action,
 			"reason": verdict.Reason,
 			"sent":   false,
@@ -244,6 +245,7 @@ func stepFixture(policy Policy, guard Guard, fixture ShopFixture, run *RunState)
 		Actor:   ActorGuard,
 		Summary: "guard allowed command: " + dec.Command,
 		Data: map[string]any{
+			"origin": OriginGuard,
 			"action": dec.Action,
 			"gold":   *run.State.Gold,
 			"cost":   dec.Cost,
@@ -266,6 +268,7 @@ func stepFixture(policy Policy, guard Guard, fixture ShopFixture, run *RunState)
 
 	outcome := fixture.Execute(dec, &run.State)
 	outcomeData := map[string]any{
+		"origin":      OriginOutcome,
 		"command":     outcome.Command,
 		"succeeded":   outcome.Succeeded,
 		"item":        outcome.Item,
@@ -333,4 +336,287 @@ func stepFixture(policy Policy, guard Guard, fixture ShopFixture, run *RunState)
 	}
 
 	return StepResult{Events: events}
+}
+
+// stepModelUnknownGold enforces the pre-generation unknown-gold hold for model policy runs.
+// It skips model generation completely, emits a guard hold, and blocks (or exhausts at budget 1)
+// without sending any command.
+func stepModelUnknownGold(run *RunState) StepResult {
+	var events []PendingEvent
+
+	run.Decisions++
+	events = append(events, PendingEvent{
+		Type:    EventGuardWithheld,
+		Actor:   ActorGuard,
+		Summary: "guard withheld before model generation: " + ReasonUnknownGold,
+		Data: map[string]any{
+			"origin":             OriginGuard,
+			"reason":             ReasonUnknownGold,
+			"sent":               false,
+			"generation_skipped": true,
+		},
+	})
+
+	if run.Decisions >= run.MaxDecisions {
+		run.Status = StatusExhausted
+		run.Reason = ReasonBudgetExhausted
+		events = append(events, PendingEvent{
+			Type:    EventRunExhausted,
+			Actor:   ActorHarness,
+			Summary: "run exhausted decision budget",
+			Data: map[string]any{
+				"reason":        ReasonBudgetExhausted,
+				"block_reason":  ReasonUnknownGold,
+				"decisions":     run.Decisions,
+				"max_decisions": run.MaxDecisions,
+				"commands":      run.Commands,
+			},
+		})
+	} else {
+		run.Status = StatusBlocked
+		run.Reason = ReasonUnknownGold
+		events = append(events, PendingEvent{
+			Type:    EventRunBlocked,
+			Actor:   ActorHarness,
+			Summary: "run blocked: " + ReasonUnknownGold,
+			Data: map[string]any{
+				"reason":        ReasonUnknownGold,
+				"decisions":     run.Decisions,
+				"max_decisions": run.MaxDecisions,
+				"commands":      run.Commands,
+			},
+		})
+	}
+
+	return StepResult{Events: events}
+}
+
+// stepModelWithAttempt records the model.attempt event and enforces strict action,
+// affordability, duplicate-buy, and decision-budget invariants without ever falling back
+// to the deterministic fixture policy.
+func stepModelWithAttempt(guard Guard, fixture ShopFixture, run *RunState, attempt ModelAttemptResult) StepResult {
+	var events []PendingEvent
+
+	run.Decisions++
+
+	attemptData := map[string]any{
+		"origin":        OriginModel,
+		"model_id":      attempt.ModelID,
+		"prompt_digest": attempt.PromptDigest,
+		"step":          run.Decisions,
+		"raw":           attempt.Raw,
+		"parsed_key":    attempt.ParsedKey,
+		"success":       attempt.Success,
+	}
+	if attempt.RawTruncated {
+		attemptData["raw_truncated"] = true
+	}
+	if attempt.Error != "" {
+		attemptData["error"] = attempt.Error
+	}
+	if attempt.HTTPStatus > 0 {
+		attemptData["http_status"] = attempt.HTTPStatus
+	}
+
+	attemptSummary := "model attempt succeeded: " + attempt.ParsedKey
+	if !attempt.Success {
+		attemptSummary = "model attempt failed: " + attempt.Error
+	}
+	events = append(events, PendingEvent{
+		Type:    EventModelAttempt,
+		Actor:   ActorModel,
+		Summary: attemptSummary,
+		Data:    attemptData,
+	})
+
+	// Provider error or invalid model output: fail closed, never fallback, no purchase.
+	if !attempt.Success {
+		blockReason := ReasonModelProviderError
+		if attempt.Error == ModelErrInvalidOutput {
+			blockReason = ReasonModelInvalidOutput
+		}
+		appendModelHold(&events, run, blockReason, attempt.Error, "")
+		return StepResult{Events: events}
+	}
+
+	// Non-buy valid choice (inventory, look, wait): record policy choice, no purchase, never fallback.
+	if attempt.ParsedKey != ActionBuyBread {
+		events = append(events, PendingEvent{
+			Type:    EventDecisionMade,
+			Actor:   ActorPolicy,
+			Summary: "model policy proposed " + attempt.ParsedKey,
+			Data: map[string]any{
+				"origin":          OriginModel,
+				"model_id":        attempt.ModelID,
+				"decision_number": run.Decisions,
+				"action":          attempt.ParsedKey,
+			},
+		})
+		appendModelHold(&events, run, ReasonModelNonBuyAction, "", attempt.ParsedKey)
+		return StepResult{Events: events}
+	}
+
+	// Only buy_bread may propose a purchase; standard guard invariants still apply.
+	dec := Decision{
+		Action:   ActionBuyBread,
+		Command:  CommandShopBuy,
+		Item:     BreadItemName,
+		Quantity: 1,
+		Cost:     run.State.BreadPrice,
+	}
+	events = append(events, PendingEvent{
+		Type:    EventDecisionMade,
+		Actor:   ActorPolicy,
+		Summary: "model policy proposed " + dec.Action,
+		Data: map[string]any{
+			"origin":          OriginModel,
+			"model_id":        attempt.ModelID,
+			"decision_number": run.Decisions,
+			"action":          dec.Action,
+			"item":            dec.Item,
+			"quantity":        dec.Quantity,
+			"cost":            dec.Cost,
+		},
+	})
+
+	verdict := guard.Evaluate(dec, run.State)
+	if !verdict.Allowed {
+		guardData := map[string]any{
+			"origin": OriginGuard,
+			"action": dec.Action,
+			"reason": verdict.Reason,
+			"sent":   false,
+			"cost":   dec.Cost,
+		}
+		if run.State.GoldKnown && run.State.Gold != nil {
+			guardData["gold"] = *run.State.Gold
+		}
+		events = append(events, PendingEvent{
+			Type:    EventGuardWithheld,
+			Actor:   ActorGuard,
+			Summary: "guard withheld command: " + verdict.Reason,
+			Data:    guardData,
+		})
+		appendModelHold(&events, run, verdict.Reason, "", dec.Action)
+		return StepResult{Events: events}
+	}
+
+	events = append(events, PendingEvent{
+		Type:    EventGuardAllowed,
+		Actor:   ActorGuard,
+		Summary: "guard allowed command: " + dec.Command,
+		Data: map[string]any{
+			"origin": OriginGuard,
+			"action": dec.Action,
+			"gold":   *run.State.Gold,
+			"cost":   dec.Cost,
+		},
+	})
+
+	run.Commands++
+	events = append(events, PendingEvent{
+		Type:    EventCommandSent,
+		Actor:   ActorHarness,
+		Summary: "sent command " + dec.Command,
+		Data: map[string]any{
+			"command_number": run.Commands,
+			"command":        dec.Command,
+			"item":           dec.Item,
+			"quantity":       dec.Quantity,
+			"cost":           dec.Cost,
+		},
+	})
+
+	outcome := fixture.Execute(dec, &run.State)
+	outcomeData := map[string]any{
+		"origin":      OriginOutcome,
+		"command":     outcome.Command,
+		"succeeded":   outcome.Succeeded,
+		"item":        outcome.Item,
+		"quantity":    outcome.Quantity,
+		"cost":        outcome.Cost,
+		"gold_before": outcome.GoldBefore,
+		"gold_after":  outcome.GoldAfter,
+		"bread":       outcome.BreadCount,
+	}
+	if outcome.Reason != "" {
+		outcomeData["reason"] = outcome.Reason
+	}
+	events = append(events, PendingEvent{
+		Type:    EventOutcomeRecorded,
+		Actor:   ActorFixture,
+		Summary: "fixture executed " + outcome.Command,
+		Data:    outcomeData,
+	})
+
+	if outcome.Succeeded && run.State.Bread >= 1 {
+		run.Status = StatusSucceeded
+		run.Reason = ReasonObjectiveCompleted
+		events = append(events, PendingEvent{
+			Type:    EventRunCompleted,
+			Actor:   ActorHarness,
+			Summary: "run succeeded: objective completed",
+			Data: map[string]any{
+				"status":        StatusSucceeded,
+				"reason":        ReasonObjectiveCompleted,
+				"decisions":     run.Decisions,
+				"max_decisions": run.MaxDecisions,
+				"commands":      run.Commands,
+				"bread":         run.State.Bread,
+				"gold":          *run.State.Gold,
+			},
+		})
+	} else {
+		appendModelHold(&events, run, outcome.Reason, "", dec.Action)
+	}
+
+	return StepResult{Events: events}
+}
+
+func appendModelHold(events *[]PendingEvent, run *RunState, blockReason, errCode, action string) {
+	if run.Decisions >= run.MaxDecisions {
+		run.Status = StatusExhausted
+		run.Reason = ReasonBudgetExhausted
+		data := map[string]any{
+			"reason":        ReasonBudgetExhausted,
+			"block_reason":  blockReason,
+			"decisions":     run.Decisions,
+			"max_decisions": run.MaxDecisions,
+			"commands":      run.Commands,
+		}
+		if errCode != "" {
+			data["error"] = errCode
+		}
+		if action != "" {
+			data["action"] = action
+		}
+		*events = append(*events, PendingEvent{
+			Type:    EventRunExhausted,
+			Actor:   ActorHarness,
+			Summary: "run exhausted decision budget",
+			Data:    data,
+		})
+		return
+	}
+
+	run.Status = StatusBlocked
+	run.Reason = blockReason
+	data := map[string]any{
+		"reason":        blockReason,
+		"decisions":     run.Decisions,
+		"max_decisions": run.MaxDecisions,
+		"commands":      run.Commands,
+	}
+	if errCode != "" {
+		data["error"] = errCode
+	}
+	if action != "" {
+		data["action"] = action
+	}
+	*events = append(*events, PendingEvent{
+		Type:    EventRunBlocked,
+		Actor:   ActorHarness,
+		Summary: "run blocked: " + blockReason,
+		Data:    data,
+	})
 }

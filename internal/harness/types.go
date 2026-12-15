@@ -1,9 +1,14 @@
 package harness
 
+import "time"
+
 const (
 	SchemaVersion = 1
 	FixtureName   = "synthetic_shop"
 	FixtureMode   = "offline_synthetic"
+
+	PolicyFixture = "fixture"
+	PolicyModel   = "model"
 
 	ObjectiveBuyBread = "buy bread"
 	BreadItemName     = "bread"
@@ -18,6 +23,14 @@ const (
 	MaxCharacterIDLength = 64
 	MaxRunIDLength       = 128
 	MaxObjectiveLength   = 128
+	MaxModelIDLength     = 128
+
+	ModelEndpointKind      = "loopback_openai_chat_completions"
+	ModelTemperature       = 0
+	ModelMaxTokens         = 352
+	ModelMaxResponseBytes  = 64 * 1024
+	ModelMaxRawOutputBytes = 4096
+	ModelDefaultTimeout    = 45 * time.Second
 )
 
 const (
@@ -32,19 +45,31 @@ const (
 	ReasonDuplicateBuyPrevented = "duplicate_buy_prevented"
 	ReasonBudgetExhausted       = "budget_exhausted"
 	ReasonObjectiveCompleted    = "objective_completed"
+	ReasonModelNonBuyAction     = "model_non_buy_action"
+	ReasonModelInvalidOutput    = "model_invalid_output"
+	ReasonModelProviderError    = "model_provider_error"
 )
 
 const (
 	ActorSupervisor = "supervisor"
 	ActorHarness    = "harness"
 	ActorPolicy     = "policy"
+	ActorModel      = "model"
 	ActorGuard      = "guard"
 	ActorFixture    = "fixture"
 )
 
 const (
+	OriginSupervisor = "supervisor"
+	OriginModel      = "model"
+	OriginGuard      = "guard"
+	OriginOutcome    = "outcome"
+)
+
+const (
 	EventRunAssigned        = "run.assigned"
 	EventSupervisorObserved = "supervisor.observed"
+	EventModelAttempt       = "model.attempt"
 	EventDecisionMade       = "decision.made"
 	EventGuardWithheld      = "guard.withheld"
 	EventGuardAllowed       = "guard.allowed"
@@ -68,24 +93,42 @@ type Limits struct {
 	MaxCharacterIDLength int `json:"max_character_id_length"`
 }
 
-// CapabilitiesResult describes supported operations, offline fixture metadata, and limits.
-type CapabilitiesResult struct {
-	SchemaVersion       int      `json:"schema_version"`
-	Fixture             string   `json:"fixture"`
-	Mode                string   `json:"mode"`
-	Deterministic       bool     `json:"deterministic"`
-	OfflineOnly         bool     `json:"offline_only"`
-	Operations          []string `json:"operations"`
-	SupportedObjectives []string `json:"supported_objectives"`
-	Limits              Limits   `json:"limits"`
+// ModelCapabilities advertises opt-in local model inference availability without exposing URLs.
+type ModelCapabilities struct {
+	Configured       bool   `json:"configured"`
+	ModelID          string `json:"model_id,omitempty"`
+	EndpointKind     string `json:"endpoint_kind"`
+	Deterministic    bool   `json:"deterministic"`
+	Temperature      int    `json:"temperature"`
+	MaxTokens        int    `json:"max_tokens"`
+	TimeoutSeconds   int    `json:"timeout_seconds"`
+	MaxResponseBytes int    `json:"max_response_bytes"`
+	ConfigError      string `json:"config_error,omitempty"`
 }
 
-// AssignRequest starts a new deterministic offline shop run.
+// CapabilitiesResult describes supported operations, offline fixture metadata, policies, and limits.
+type CapabilitiesResult struct {
+	SchemaVersion       int               `json:"schema_version"`
+	Fixture             string            `json:"fixture"`
+	Mode                string            `json:"mode"`
+	Deterministic       bool              `json:"deterministic"`
+	OfflineOnly         bool              `json:"offline_only"`
+	DefaultPolicy       string            `json:"default_policy"`
+	SupportedPolicies   []string          `json:"supported_policies"`
+	ModelPolicy         ModelCapabilities `json:"model_policy"`
+	Operations          []string          `json:"operations"`
+	SupportedObjectives []string          `json:"supported_objectives"`
+	Limits              Limits            `json:"limits"`
+}
+
+// AssignRequest starts a new synthetic shop run using the default deterministic fixture
+// or the opt-in local model policy.
 type AssignRequest struct {
 	RequestID    string `json:"request_id" jsonschema:"Idempotency key for this assign request"`
 	CharacterID  string `json:"character_id" jsonschema:"Character identifier"`
 	Objective    string `json:"objective" jsonschema:"Objective to execute (only 'buy bread' is supported)"`
 	MaxDecisions *int   `json:"max_decisions,omitempty" jsonschema:"Maximum decision budget (defaults to 3)"`
+	Policy       string `json:"policy,omitempty" jsonschema:"Policy mode: 'fixture' (default deterministic) or 'model' (opt-in local inference)"`
 }
 
 // ObserveRequest fetches the current persisted state of a run.
@@ -93,7 +136,7 @@ type ObserveRequest struct {
 	RunID string `json:"run_id" jsonschema:"Run identifier"`
 }
 
-// InterveneRequest records a supervisor gold observation and resumes the fixture.
+// InterveneRequest records a supervisor gold observation and resumes the run.
 type InterveneRequest struct {
 	RunID            string `json:"run_id" jsonschema:"Run identifier"`
 	RequestID        string `json:"request_id" jsonschema:"Idempotency key for this intervene request"`
@@ -129,6 +172,8 @@ type RunState struct {
 	CharacterID  string    `json:"character_id"`
 	Objective    string    `json:"objective"`
 	Fixture      string    `json:"fixture"`
+	Policy       string    `json:"policy"`
+	ModelID      string    `json:"model_id,omitempty"`
 	Decisions    int       `json:"decisions"`
 	MaxDecisions int       `json:"max_decisions"`
 	Commands     int       `json:"commands"`
