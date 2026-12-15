@@ -1,0 +1,11 @@
+/bin/
+/pawn
+/pawn-mcp
+*.db
+*.db-*
+*.sqlite*
+*.jsonl
+*.log
+.env*
+coverage.*
+.DS_Store
