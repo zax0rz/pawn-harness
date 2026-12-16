@@ -45,7 +45,11 @@ func run(server string, pause bool) error {
 	}
 	defer session.Close()
 	out := json.NewEncoder(os.Stdout)
-	for i, name := range []string{"dp_connect", "dp_shop", "dp_shop", "dp_disconnect"} {
+	task := "dp_shop"
+	if os.Getenv("PAWN_DP_ROUTE") != "" {
+		task = "dp_errand"
+	}
+	for i, name := range []string{"dp_connect", task, task, "dp_disconnect"} {
 		if i == 1 && pause {
 			var b [1]byte
 			if _, err := os.Stdin.Read(b[:]); err != nil || b[0] != '\n' {

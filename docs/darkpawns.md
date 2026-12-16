@@ -24,4 +24,20 @@ Setting PAWN_DP_MCP adds three tools. Each takes an empty JSON object.
 
 Use one trusted supervisor per process. Keep the journal in a private local directory. It records a synced purchase_pending entry before a buy can leave the harness. After a crash or an ambiguous receipt, check the actual character before authorizing another run. A new path is a new authorization. The journal prevents reuse of the same path across restarts. It cannot provide atomicity with the game or protect against another controller using a different path.
 
-The existing six fixture tools and their SQLite history remain separate. This experiment covers one shopping task only. It does not navigate to the shop, earn coins or run in the background.
+The existing six fixture tools and their SQLite history remain separate. The default shop mode assumes the mortal is already in the shop. Neither mode earns coins or runs in the background.
+
+## Guided food errand
+
+With a fresh run path, set `PAWN_DP_ROUTE` to one through four space-separated directions. The process offers `dp_errand` in place of `dp_shop`. The example uses whichever mode the operator enabled.
+
+```sh
+export PAWN_DP_RUN="$(mktemp -d)/run.jsonl"
+export PAWN_DP_ROUTE="east north"
+./bin/dp-shop
+```
+
+This example route starts in Market Square. The operator chooses the route. The harness reads the initial room and equipment, walks the route and verifies each room change. It cannot tell whether a valid move took the intended path. Only the purchase decision goes to the local model. The harness issues `eat bread` after a confirmed purchase and checks the receipt and inventory. Use a hungry test character. There is no independent hunger check.
+
+Inspect the top-level status and the nested movement, shop, eat and equipment evidence. A purchase can succeed even if eating fails. No automatic retry occurs. Success requires matching visible worn equipment and matching carried item names and identifiers before and after the trip. This comparison cannot detect a swap between identical items or changes to hidden properties.
+
+Unset PAWN_DP_ROUTE to return to the single purchase demo. Both modes require a fresh journal for each run.

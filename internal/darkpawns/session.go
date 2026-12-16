@@ -242,6 +242,14 @@ func (s *Session) Shop(ctx context.Context) (Result, error) {
 	s.shopUsed = true
 	s.mu.Unlock()
 
+	return s.runShop(ctx, false, 0)
+}
+
+func (s *Session) runShop(ctx context.Context, checkInitialRoom bool, expectedRoom int) (Result, error) {
+	res := Result{
+		Status:   StatusBlocked,
+		Commands: []string{},
+	}
 	if err := ctx.Err(); err != nil {
 		res.Reason = ReasonContextCancelled
 		return res, harness.UnavailableError("request cancelled")
@@ -253,7 +261,7 @@ func (s *Session) Shop(ctx context.Context) (Result, error) {
 		res.Reason = reason
 		return res, err
 	}
-	if blockReason := applyPreSpendState(lookPayload, &res, false, 0); blockReason != "" {
+	if blockReason := applyPreSpendState(lookPayload, &res, checkInitialRoom, expectedRoom); blockReason != "" {
 		res.Reason = blockReason
 		return res, nil
 	}
@@ -437,7 +445,10 @@ func (s *Session) Shop(ctx context.Context) (Result, error) {
 
 func (s *Session) sendGameCommand(ctx context.Context, command string, res *Result) (toolPayload, string, error) {
 	res.Commands = append(res.Commands, command)
+	return s.sendCommand(ctx, command)
+}
 
+func (s *Session) sendCommand(ctx context.Context, command string) (toolPayload, string, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
