@@ -4,7 +4,7 @@ Give a small agent an objective, see where it gets stuck, and record who helped 
 
 This first experiment runs a synthetic shop in a local Go service. A supervisor asks a scout to buy bread. The scout cannot see its balance. The harness holds the purchase, records a blocker and waits for an observation. Supply five coins and the scout buys one loaf. Supply zero and the harness can distinguish a known shortfall from missing information.
 
-The CLI and the Model Context Protocol (MCP) server use the same SQLite state. You can start a run in one and inspect or continue it in the other. The default demo uses a scripted policy and needs no paid API, game account, weights or GPU. You can also [connect a local model through MCP](docs/model.md) to make the decisions in the same synthetic world.
+The CLI and the Model Context Protocol (MCP) server use the same SQLite state. You can start a run in one and inspect or continue it in the other. The default demo uses a scripted policy and needs no paid API, game account, weights or GPU. You can also [connect a local model through MCP](docs/model.md) or [opt in to Gemini Decision 2](docs/gemini.md) for the same shop objective.
 
 For a disposable local game, the [Dark Pawns bridge](docs/darkpawns.md) can attempt a single purchase or follow a short operator route to buy and eat bread through a second MCP server. It uses a separate run journal.
 

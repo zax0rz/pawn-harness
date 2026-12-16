@@ -49,6 +49,7 @@ func writeChatReply(w http.ResponseWriter, modelID, content, finishReason string
 }
 
 func TestValidateModelConfigAndCapabilities(t *testing.T) {
+	t.Setenv(EnvGeminiKey, "")
 	validURLs := []string{
 		"http://127.0.0.1:8080/v1/chat/completions",
 		"http://127.0.0.1:1/v1/chat/completions",
