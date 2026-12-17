@@ -14,13 +14,14 @@ import (
 
 // Service implements all Pawn Harness operations shared by CLI and MCP transports.
 type Service struct {
-	dbPath       string
-	mu           sync.Mutex
-	store        *Store
-	policy       Policy
-	guard        Guard
-	fixture      ShopFixture
-	modelTimeout time.Duration
+	dbPath             string
+	mu                 sync.Mutex
+	store              *Store
+	policy             Policy
+	guard              Guard
+	fixture            ShopFixture
+	modelTimeout       time.Duration
+	beforeWorkerCommit func(ctx context.Context, conn *sql.Conn) error
 }
 
 // NewService creates a Service backed by the SQLite file at dbPath.
@@ -105,6 +106,15 @@ func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (Capabi
 			MaxEventsPerRead:   MaxEventsPerRead,
 			MaxSessionIDLength: MaxSessionIDLength,
 		},
+		Background: BackgroundCapabilities{
+			Version:         BackgroundVersion,
+			Profile:         FixtureName,
+			OptInOnly:       true,
+			SessionBound:    true,
+			AllowedPolicies: []string{PolicyFixture},
+			MinFixtureGold:  MinBackgroundGold,
+			MaxFixtureGold:  MaxBackgroundGold,
+		},
 		Operations: append(
 			[]string{"capabilities", "assign", "observe", "intervene", "review", "events"},
 			sessionOps...,
@@ -178,12 +188,31 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		}
 	}
 
+	var hasBackground bool
+	var backgroundGold int
+	if req.Background != nil {
+		if req.Background.FixtureGold == nil {
+			return RunState{}, InvalidError("background.fixture_gold is required")
+		}
+		if *req.Background.FixtureGold < MinBackgroundGold || *req.Background.FixtureGold > MaxBackgroundGold {
+			return RunState{}, InvalidError("background.fixture_gold must be between 0 and 1000000")
+		}
+		if policy != PolicyFixture {
+			return RunState{}, DeniedError("background execution only allows the deterministic fixture policy")
+		}
+		if sessionID == "" {
+			return RunState{}, InvalidError("background requires a session-bound assignment")
+		}
+		hasBackground = true
+		backgroundGold = *req.Background.FixtureGold
+	}
+
 	store, err := s.ensureStore(ctx)
 	if err != nil {
 		return RunState{}, err
 	}
 
-	// Preserve exact v1 canonical hash for default fixture standalone requests so upgraded DB retries match.
+	// Preserve exact v1/S1 canonical hash when background is omitted so upgraded DB retries match.
 	hashPolicy := ""
 	if policy != PolicyFixture {
 		hashPolicy = policy
@@ -193,14 +222,20 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		v := expectedSessionRev
 		hashExpectedSessionRev = &v
 	}
+	var hashBackground *BackgroundConfig
+	if hasBackground {
+		g := backgroundGold
+		hashBackground = &BackgroundConfig{FixtureGold: &g}
+	}
 	reqHash := hashCanonical(struct {
-		Operation               string `json:"operation"`
-		CharacterID             string `json:"character_id"`
-		Objective               string `json:"objective"`
-		MaxDecisions            int    `json:"max_decisions"`
-		Policy                  string `json:"policy,omitempty"`
-		SessionID               string `json:"session_id,omitempty"`
-		ExpectedSessionRevision *int   `json:"expected_session_revision,omitempty"`
+		Operation               string            `json:"operation"`
+		CharacterID             string            `json:"character_id"`
+		Objective               string            `json:"objective"`
+		MaxDecisions            int               `json:"max_decisions"`
+		Policy                  string            `json:"policy,omitempty"`
+		SessionID               string            `json:"session_id,omitempty"`
+		ExpectedSessionRevision *int              `json:"expected_session_revision,omitempty"`
+		Background              *BackgroundConfig `json:"background,omitempty"`
 	}{
 		Operation:               "assign",
 		CharacterID:             charID,
@@ -209,6 +244,7 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		Policy:                  hashPolicy,
 		SessionID:               sessionID,
 		ExpectedSessionRevision: hashExpectedSessionRev,
+		Background:              hashBackground,
 	})
 
 	var result RunState
@@ -357,6 +393,19 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 			}
 			if _, err := insertSessionEvents(ctx, conn, sessionID, newSessRev, lastSessSeq, sessPending, now); err != nil {
 				return err
+			}
+			if hasBackground && !isRunTerminal(run.Status) {
+				if err := insertBackgroundObservation(ctx, conn, backgroundObservation{
+					RunID:               run.RunID,
+					SessionID:           sessionID,
+					ExpectedRunRevision: run.Revision,
+					FixtureGold:         backgroundGold,
+					Status:              backgroundStatusPending,
+					CreatedAt:           now,
+					UpdatedAt:           now,
+				}); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -677,70 +726,22 @@ func (s *Service) interveneFixture(ctx context.Context, store *Store, runID, req
 			return err
 		}
 
-		lastSeq, err := getLastEventSeq(ctx, conn, runID)
-		if err != nil {
-			return err
-		}
-
-		prevRev := run.Revision
-		run.Revision = prevRev + 1
-		g := goldVal
-		run.State.GoldKnown = true
-		run.State.Gold = &g
-
-		pending := []PendingEvent{
-			{
-				Type:    EventSupervisorObserved,
-				Actor:   ActorSupervisor,
-				Summary: "supervisor recorded observed gold",
-				Data: map[string]any{
-					"origin":            OriginSupervisor,
-					"gold":              goldVal,
-					"expected_revision": expectedRev,
-				},
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		obsEvent := PendingEvent{
+			Type:    EventSupervisorObserved,
+			Actor:   ActorSupervisor,
+			Summary: "supervisor recorded observed gold",
+			Data: map[string]any{
+				"origin":            OriginSupervisor,
+				"gold":              goldVal,
+				"expected_revision": expectedRev,
 			},
 		}
-
-		step := stepFixture(s.policy, s.guard, s.fixture, run)
-		pending = append(pending, step.Events...)
-
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		if err := updateRun(ctx, conn, *run, prevRev, now); err != nil {
+		if err := s.applyFixtureObservationTx(ctx, conn, run, sessionID, sess, goldVal, obsEvent, now); err != nil {
 			return err
 		}
-		if err := insertEvents(ctx, conn, run.RunID, run.Revision, lastSeq, pending, now); err != nil {
+		if err := markBackgroundObservationSuppressed(ctx, conn, run.RunID, "manual_intervention", now); err != nil {
 			return err
-		}
-
-		if sessionID != "" {
-			lastSessSeq, err := getLastSessionEventSeq(ctx, conn, sessionID)
-			if err != nil {
-				return err
-			}
-			newSessRev := sess.Revision + 1
-			newSessStatus := sess.Status
-			sessPending := mirrorRunEvents(run.RunID, run.Revision, lastSeq, pending)
-			if isRunTerminal(run.Status) {
-				newSessStatus = SessionStatusIdle
-				sessPending = append(sessPending, pendingSessionEvent{
-					RunID:   run.RunID,
-					Type:    EventSessionIdle,
-					Actor:   ActorHarness,
-					Summary: "session returned to idle",
-					Data: map[string]any{
-						"previous_status": sess.Status,
-						"status":          SessionStatusIdle,
-						"run_id":          run.RunID,
-						"run_status":      run.Status,
-					},
-				})
-			}
-			if err := updateSession(ctx, conn, sessionID, newSessStatus, newSessRev, run.RunID, sess.Revision, now); err != nil {
-				return err
-			}
-			if _, err := insertSessionEvents(ctx, conn, sessionID, newSessRev, lastSessSeq, sessPending, now); err != nil {
-				return err
-			}
 		}
 
 		respBytes, err := json.Marshal(*run)
@@ -764,6 +765,75 @@ func (s *Service) interveneFixture(ctx context.Context, store *Store, runID, req
 		return RunState{}, SanitizeError(err)
 	}
 	return result, nil
+}
+
+// applyFixtureObservationTx applies one observed gold value to a fixture run,
+// steps the deterministic policy/guard/fixture cycle, persists updated run/events,
+// and updates the owning session (returning it to idle when the run becomes terminal)
+// inside the caller's active BEGIN IMMEDIATE SQLite transaction.
+func (s *Service) applyFixtureObservationTx(
+	ctx context.Context,
+	conn *sql.Conn,
+	run *RunState,
+	sessionID string,
+	sess *sessionRecord,
+	goldVal int,
+	obsEvent PendingEvent,
+	now string,
+) error {
+	lastSeq, err := getLastEventSeq(ctx, conn, run.RunID)
+	if err != nil {
+		return err
+	}
+
+	prevRev := run.Revision
+	run.Revision = prevRev + 1
+	g := goldVal
+	run.State.GoldKnown = true
+	run.State.Gold = &g
+
+	pending := []PendingEvent{obsEvent}
+	step := stepFixture(s.policy, s.guard, s.fixture, run)
+	pending = append(pending, step.Events...)
+
+	if err := updateRun(ctx, conn, *run, prevRev, now); err != nil {
+		return err
+	}
+	if err := insertEvents(ctx, conn, run.RunID, run.Revision, lastSeq, pending, now); err != nil {
+		return err
+	}
+
+	if sessionID != "" {
+		lastSessSeq, err := getLastSessionEventSeq(ctx, conn, sessionID)
+		if err != nil {
+			return err
+		}
+		newSessRev := sess.Revision + 1
+		newSessStatus := sess.Status
+		sessPending := mirrorRunEvents(run.RunID, run.Revision, lastSeq, pending)
+		if isRunTerminal(run.Status) {
+			newSessStatus = SessionStatusIdle
+			sessPending = append(sessPending, pendingSessionEvent{
+				RunID:   run.RunID,
+				Type:    EventSessionIdle,
+				Actor:   ActorHarness,
+				Summary: "session returned to idle",
+				Data: map[string]any{
+					"previous_status": sess.Status,
+					"status":          SessionStatusIdle,
+					"run_id":          run.RunID,
+					"run_status":      run.Status,
+				},
+			})
+		}
+		if err := updateSession(ctx, conn, sessionID, newSessStatus, newSessRev, run.RunID, sess.Revision, now); err != nil {
+			return err
+		}
+		if _, err := insertSessionEvents(ctx, conn, sessionID, newSessRev, lastSessSeq, sessPending, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateInterveneRun(run *RunState, expectedRev int) error {

@@ -497,3 +497,180 @@ func TestMCPSessionToolsLifecycleAndErrors(t *testing.T) {
 		t.Fatalf("expected invalid error for future cursor, got %+v", futRes)
 	}
 }
+
+func TestMCPBackgroundCapabilitiesSchemaAndAssignContract(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "mcp-bg.db")
+	session, svc := connectTestMCP(t, dbPath)
+
+	// Verify capabilities advertises background.v1 additively.
+	capRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatalf("call capabilities: %v", err)
+	}
+	caps := decodeToolResult[harness.CapabilitiesResult](t, capRes)
+	if caps.Background.Version != harness.BackgroundVersion || !caps.Background.OptInOnly || !caps.Background.SessionBound {
+		t.Fatalf("unexpected background capabilities: %+v", caps.Background)
+	}
+
+	// Verify assign schema exposes optional background.fixture_gold without leaking model_url/model_id.
+	listRes, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	foundAssign := false
+	for _, tool := range listRes.Tools {
+		if tool.Name == "assign" {
+			foundAssign = true
+			schemaBytes, _ := json.Marshal(tool.InputSchema)
+			schemaText := string(schemaBytes)
+			if !strings.Contains(schemaText, `"background"`) || !strings.Contains(schemaText, `"fixture_gold"`) {
+				t.Fatalf("assign schema missing background.fixture_gold: %s", schemaText)
+			}
+		}
+	}
+	if !foundAssign {
+		t.Fatalf("assign tool not found")
+	}
+
+	// Start a session.
+	startRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session.start",
+		Arguments: map[string]any{"request_id": "mbg-s1", "character_id": "scout"},
+	})
+	if err != nil {
+		t.Fatalf("session.start: %v", err)
+	}
+	started := decodeToolResult[harness.SessionSnapshot](t, startRes)
+
+	// Invalid / standalone / model-policy background requests rejected via MCP.
+	for _, tc := range []struct {
+		name     string
+		args     map[string]any
+		wantCode string
+	}{
+		{
+			name: "missing_fixture_gold",
+			args: map[string]any{
+				"request_id": "mbg-e1", "character_id": "scout", "objective": "buy bread",
+				"session_id": started.SessionID, "expected_session_revision": 1,
+				"background": map[string]any{},
+			},
+			wantCode: "invalid",
+		},
+		{
+			name: "neg_fixture_gold",
+			args: map[string]any{
+				"request_id": "mbg-e2", "character_id": "scout", "objective": "buy bread",
+				"session_id": started.SessionID, "expected_session_revision": 1,
+				"background": map[string]any{"fixture_gold": -1},
+			},
+			wantCode: "invalid",
+		},
+		{
+			name: "over_fixture_gold",
+			args: map[string]any{
+				"request_id": "mbg-e3", "character_id": "scout", "objective": "buy bread",
+				"session_id": started.SessionID, "expected_session_revision": 1,
+				"background": map[string]any{"fixture_gold": 1000001},
+			},
+			wantCode: "invalid",
+		},
+		{
+			name: "float_fixture_gold",
+			args: map[string]any{
+				"request_id": "mbg-e3f", "character_id": "scout", "objective": "buy bread",
+				"session_id": started.SessionID, "expected_session_revision": 1,
+				"background": map[string]any{"fixture_gold": 5.5},
+			},
+			wantCode: "invalid",
+		},
+		{
+			name: "string_fixture_gold",
+			args: map[string]any{
+				"request_id": "mbg-e3s", "character_id": "scout", "objective": "buy bread",
+				"session_id": started.SessionID, "expected_session_revision": 1,
+				"background": map[string]any{"fixture_gold": "5"},
+			},
+			wantCode: "invalid",
+		},
+		{
+			name: "unknown_nested_field",
+			args: map[string]any{
+				"request_id": "mbg-e3u", "character_id": "scout", "objective": "buy bread",
+				"session_id": started.SessionID, "expected_session_revision": 1,
+				"background": map[string]any{"fixture_gold": 5, "extra": 1},
+			},
+			wantCode: "invalid",
+		},
+		{
+			name: "standalone",
+			args: map[string]any{
+				"request_id": "mbg-e4", "character_id": "scout", "objective": "buy bread",
+				"background": map[string]any{"fixture_gold": 5},
+			},
+			wantCode: "invalid",
+		},
+		{
+			name: "model_policy",
+			args: map[string]any{
+				"request_id": "mbg-e5", "character_id": "scout", "objective": "buy bread",
+				"policy": "model", "session_id": started.SessionID, "expected_session_revision": 1,
+				"background": map[string]any{"fixture_gold": 5},
+			},
+			wantCode: "denied",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "assign", Arguments: tc.args})
+			if err != nil {
+				t.Fatalf("CallTool(%s) protocol error: %v", tc.name, err)
+			}
+			if !res.IsError {
+				t.Fatalf("CallTool(%s) expected IsError", tc.name)
+			}
+			if tc.wantCode == "denied" {
+				tcText := res.Content[0].(*mcp.TextContent).Text
+				if !strings.Contains(tcText, `"denied"`) {
+					t.Fatalf("CallTool(%s) got %s, want denied", tc.name, tcText)
+				}
+			}
+		})
+	}
+
+	// Valid background assign via MCP -> returns blocked run (not executed inline).
+	assignRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "assign",
+		Arguments: map[string]any{
+			"request_id":                "mbg-a1",
+			"character_id":              "scout",
+			"objective":                 "buy bread",
+			"session_id":                started.SessionID,
+			"expected_session_revision": 1,
+			"background":                map[string]any{"fixture_gold": 5},
+		},
+	})
+	if err != nil {
+		t.Fatalf("assign bg: %v", err)
+	}
+	run := decodeToolResult[harness.RunState](t, assignRes)
+	if run.Status != harness.StatusBlocked || run.Reason != harness.ReasonUnknownGold || run.Commands != 0 || run.Decisions != 1 {
+		t.Fatalf("unexpected MCP bg assign result: %+v", run)
+	}
+
+	// Drain via worker and verify MCP attach sees succeeded + idle + one worker.observation.
+	if _, err := svc.DrainBackground(ctx); err != nil {
+		t.Fatalf("DrainBackground: %v", err)
+	}
+	attRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session.attach",
+		Arguments: map[string]any{"session_id": started.SessionID},
+	})
+	if err != nil {
+		t.Fatalf("session.attach: %v", err)
+	}
+	att := decodeToolResult[harness.SessionSnapshot](t, attRes)
+	if att.Status != harness.SessionStatusIdle || att.Run == nil || att.Run.Status != harness.StatusSucceeded || att.Run.Commands != 1 {
+		t.Fatalf("unexpected MCP attach after worker drain: %+v", att)
+	}
+}

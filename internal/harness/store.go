@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	dbSchemaVersion  = 3
+	dbSchemaVersion  = 4
 	sqliteBusyCode   = 5
 	sqliteLockedCode = 6
 	busyRetryBudget  = 5 * time.Second
@@ -100,6 +100,30 @@ CREATE TABLE IF NOT EXISTS session_events (
 	PRIMARY KEY (session_id, seq),
 	FOREIGN KEY (session_id) REFERENCES sessions(session_id)
 );
+`
+
+const schemaV4BackgroundSQL = `
+CREATE TABLE IF NOT EXISTS background_observations (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id TEXT NOT NULL UNIQUE,
+	session_id TEXT NOT NULL,
+	expected_run_revision INTEGER NOT NULL CHECK (expected_run_revision >= 1),
+	fixture_gold INTEGER NOT NULL CHECK (fixture_gold >= 0 AND fixture_gold <= 1000000),
+	status TEXT NOT NULL CHECK (status IN ('pending', 'consumed', 'suppressed')),
+	suppressed_reason TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	FOREIGN KEY (run_id) REFERENCES runs(run_id),
+	FOREIGN KEY (session_id) REFERENCES sessions(session_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_background_observations_pending_id
+	ON background_observations(id)
+	WHERE status = 'pending';
+
+CREATE INDEX IF NOT EXISTS idx_background_observations_session_pending
+	ON background_observations(session_id)
+	WHERE status = 'pending';
 `
 
 // DefaultDBPath resolves the SQLite database path from PAWN_DB or the user's config directory.
@@ -209,6 +233,9 @@ func (s *Store) init(ctx context.Context) error {
 			return err
 		}
 		if err := migrateSessionSchema(ctx, conn); err != nil {
+			return err
+		}
+		if err := migrateBackgroundSchema(ctx, conn); err != nil {
 			return err
 		}
 		if _, err := conn.ExecContext(
@@ -425,6 +452,13 @@ func migrateSessionSchema(ctx context.Context, conn *sql.Conn) error {
 			ON runs(session_id)
 			WHERE session_id != '' AND status NOT IN ('succeeded', 'exhausted', 'cancelled');
 	`); err != nil {
+		return err
+	}
+	return nil
+}
+
+func migrateBackgroundSchema(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, schemaV4BackgroundSQL); err != nil {
 		return err
 	}
 	return nil
@@ -853,4 +887,123 @@ func buildSessionSnapshot(ctx context.Context, conn *sql.Conn, rec sessionRecord
 		}
 	}
 	return snap, nil
+}
+
+const (
+	backgroundStatusPending    = "pending"
+	backgroundStatusConsumed   = "consumed"
+	backgroundStatusSuppressed = "suppressed"
+)
+
+type backgroundObservation struct {
+	ID                  int64
+	RunID               string
+	SessionID           string
+	ExpectedRunRevision int
+	FixtureGold         int
+	Status              string
+	SuppressedReason    string
+	CreatedAt           string
+	UpdatedAt           string
+}
+
+func insertBackgroundObservation(ctx context.Context, conn *sql.Conn, obs backgroundObservation) error {
+	_, err := conn.ExecContext(
+		ctx,
+		`INSERT INTO background_observations(
+			run_id, session_id, expected_run_revision, fixture_gold,
+			status, suppressed_reason, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		obs.RunID, obs.SessionID, obs.ExpectedRunRevision, obs.FixtureGold,
+		obs.Status, obs.SuppressedReason, obs.CreatedAt, obs.UpdatedAt,
+	)
+	return err
+}
+
+func hasCandidateBackgroundObservation(ctx context.Context, conn *sql.Conn) (bool, error) {
+	var one int
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT 1
+		 FROM background_observations b
+		 LEFT JOIN sessions s ON s.session_id = b.session_id
+		 WHERE b.status = ? AND (s.status IS NULL OR s.status != ?)
+		 LIMIT 1`,
+		backgroundStatusPending, SessionStatusPaused,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func getNextCandidateBackgroundObservation(ctx context.Context, conn *sql.Conn) (*backgroundObservation, error) {
+	var obs backgroundObservation
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT b.id, b.run_id, b.session_id, b.expected_run_revision, b.fixture_gold,
+		        b.status, b.suppressed_reason, b.created_at, b.updated_at
+		 FROM background_observations b
+		 LEFT JOIN sessions s ON s.session_id = b.session_id
+		 WHERE b.status = ? AND (s.status IS NULL OR s.status != ?)
+		 ORDER BY b.id ASC
+		 LIMIT 1`,
+		backgroundStatusPending, SessionStatusPaused,
+	).Scan(
+		&obs.ID, &obs.RunID, &obs.SessionID, &obs.ExpectedRunRevision, &obs.FixtureGold,
+		&obs.Status, &obs.SuppressedReason, &obs.CreatedAt, &obs.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &obs, nil
+}
+
+func markBackgroundObservationConsumed(ctx context.Context, conn *sql.Conn, runID, now string) error {
+	res, err := conn.ExecContext(
+		ctx,
+		`UPDATE background_observations
+		 SET status = ?, updated_at = ?
+		 WHERE run_id = ? AND status = ?`,
+		backgroundStatusConsumed, now, runID, backgroundStatusPending,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ConflictError("background observation already processed")
+	}
+	return nil
+}
+
+func markBackgroundObservationSuppressed(ctx context.Context, conn *sql.Conn, runID, reason, now string) error {
+	_, err := conn.ExecContext(
+		ctx,
+		`UPDATE background_observations
+		 SET status = ?, suppressed_reason = ?, updated_at = ?
+		 WHERE run_id = ? AND status = ?`,
+		backgroundStatusSuppressed, reason, now, runID, backgroundStatusPending,
+	)
+	return err
+}
+
+func suppressPendingBackgroundObservationsForSession(ctx context.Context, conn *sql.Conn, sessionID, reason, now string) error {
+	_, err := conn.ExecContext(
+		ctx,
+		`UPDATE background_observations
+		 SET status = ?, suppressed_reason = ?, updated_at = ?
+		 WHERE session_id = ? AND status = ?`,
+		backgroundStatusSuppressed, reason, now, sessionID, backgroundStatusPending,
+	)
+	return err
 }
