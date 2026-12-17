@@ -26,6 +26,9 @@ func run() int {
 	}()
 
 	server := mcpserver.New(svc, os.Stderr)
+	if os.Getenv("PAWN_DP_MCP") != "" {
+		defer mcpserver.EnablePlay(server, os.Getenv("PAWN_DP_RUN"))()
+	}
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		_, _ = fmt.Fprintln(os.Stderr, "pawn-mcp: server stopped with error")
 		return 1
