@@ -17,8 +17,9 @@ import (
 func main() {
 	server := flag.String("server", "./bin/pawn-mcp", "stdio server binary")
 	gold := flag.Int("gold", 5, "observed gold to report to the agent")
+	policy := flag.String("policy", "model", "model for local or gemini for a remote decision")
 	flag.Parse()
-	if err := run(*server, *gold); err != nil {
+	if err := run(*server, *gold, *policy); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -26,7 +27,10 @@ func main() {
 
 type object = map[string]any
 
-func run(server string, gold int) error {
+func run(server string, gold int, policy string) error {
+	if policy != "model" && policy != "gemini" {
+		return fmt.Errorf("unsupported policy")
+	}
 	if gold < 0 {
 		return fmt.Errorf("gold must be nonnegative")
 	}
@@ -66,7 +70,7 @@ func run(server string, gold int) error {
 	if _, err = call("capabilities", object{}); err != nil {
 		return err
 	}
-	blocked, err := call("assign", object{"request_id": "shop-start", "character_id": "scout", "objective": "buy bread", "policy": "model", "max_decisions": 3})
+	blocked, err := call("assign", object{"request_id": "shop-start", "character_id": "scout", "objective": "buy bread", "policy": policy, "max_decisions": 3})
 	if err != nil {
 		return err
 	}
