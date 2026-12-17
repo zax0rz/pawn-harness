@@ -21,6 +21,7 @@ type Service struct {
 	guard        Guard
 	fixture      ShopFixture
 	modelTimeout time.Duration
+	decide       decideFunc
 }
 
 // NewService creates a Service backed by the SQLite file at dbPath.
@@ -73,9 +74,12 @@ func (s *Service) ensureStore(ctx context.Context) (*Store, error) {
 	return s.store, nil
 }
 
-// Capabilities reports static offline capabilities, fixture name, opt-in local model policy availability,
-// additive sessions.v1 metadata, and operational limits.
+// Capabilities reports capabilities, fixture name, opt-in model policy availability, and operational limits.
 func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (CapabilitiesResult, error) {
+	policies := []string{PolicyFixture, PolicyModel}
+	if geminiKey() != "" {
+		policies = append(policies, PolicyGemini)
+	}
 	sessionOps := []string{
 		"session.start",
 		"session.list",
@@ -90,9 +94,9 @@ func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (Capabi
 		Fixture:           FixtureName,
 		Mode:              FixtureMode,
 		Deterministic:     true,
-		OfflineOnly:       true,
+		OfflineOnly:       geminiKey() == "",
 		DefaultPolicy:     PolicyFixture,
-		SupportedPolicies: []string{PolicyFixture, PolicyModel},
+		SupportedPolicies: policies,
 		ModelPolicy:       modelCapabilitiesFromEnv(s.effectiveModelTimeout()),
 		Sessions: SessionCapabilities{
 			Version:            SessionVersion,
@@ -121,7 +125,7 @@ func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (Capabi
 	}, nil
 }
 
-// Assign starts a new synthetic shop run (default deterministic fixture or opt-in local model policy),
+// Assign starts a new synthetic shop run (default deterministic fixture or opt-in model policy),
 // steps automatically, withholds via guard when gold is unknown, and commits run+events+idempotency atomically.
 func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, error) {
 	reqID := strings.TrimSpace(req.RequestID)
@@ -144,9 +148,9 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 	switch policy {
 	case "", PolicyFixture:
 		policy = PolicyFixture
-	case PolicyModel:
+	case PolicyModel, PolicyGemini:
 	default:
-		return RunState{}, InvalidError("policy must be 'fixture' or 'model'")
+		return RunState{}, InvalidError("policy must be 'fixture', 'model' or 'gemini'")
 	}
 
 	maxDecisions := DefaultMaxDecisions
@@ -261,8 +265,8 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		}
 
 		var modelID string
-		if policy == PolicyModel {
-			cfg, cfgErr := LoadModelConfig()
+		if policy != PolicyFixture {
+			cfg, cfgErr := LoadPolicyConfig(policy)
 			if cfgErr != nil {
 				return cfgErr
 			}
@@ -314,7 +318,7 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		}
 
 		var step StepResult
-		if policy == PolicyModel {
+		if policy != PolicyFixture {
 			// Unknown gold on assignment MUST skip model generation entirely.
 			step = stepModelUnknownGold(&run)
 		} else {
@@ -414,7 +418,7 @@ func (s *Service) Observe(ctx context.Context, req ObserveRequest) (RunState, er
 }
 
 // Intervene records a supervisor gold observation, steps the configured run policy
-// (deterministic fixture or local model), and commits transition+events+idempotency atomically.
+// (deterministic fixture or model), and commits transition+events+idempotency atomically.
 // For model runs, local HTTP inference runs outside any SQLite transaction so storage
 // locks are not held across network I/O; optimistic revision checks inside BEGIN IMMEDIATE
 // still enforce single-writer state transitions.
@@ -510,12 +514,12 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 		return replayedResult, nil
 	}
 
-	if preRun.Policy != PolicyModel {
+	if preRun.Policy != PolicyModel && preRun.Policy != PolicyGemini {
 		return s.interveneFixture(ctx, store, runID, reqID, reqHash, expectedRev, goldVal)
 	}
 
 	// Validate operator model config and ensure the loaded model matches the run's pinned model_id.
-	cfg, cfgErr := LoadModelConfig()
+	cfg, cfgErr := LoadPolicyConfig(preRun.Policy)
 	if cfgErr != nil {
 		return RunState{}, SanitizeError(cfgErr)
 	}
@@ -523,14 +527,19 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 		return RunState{}, UnavailableError("configured model_id does not match run pinned model_id")
 	}
 
-	// Phase 2: Execute bounded local inference outside any SQLite transaction.
+	// Phase 2: Execute bounded inference outside any SQLite transaction.
 	g := goldVal
 	evalState := preRun.State
 	evalState.GoldKnown = true
 	evalState.Gold = &g
 	nextStep := preRun.Decisions + 1
 
-	attempt, err := InvokeLocalModel(ctx, cfg, nextStep, evalState, s.effectiveModelTimeout())
+	var attempt ModelAttemptResult
+	if preRun.Policy == PolicyGemini {
+		attempt, err = invokeChoice(ctx, cfg, nextStep, evalState, s.effectiveModelTimeout(), s.decide)
+	} else {
+		attempt, err = InvokeLocalModel(ctx, cfg, nextStep, evalState, s.effectiveModelTimeout())
+	}
 	if err != nil {
 		return RunState{}, SanitizeError(err)
 	}
@@ -574,7 +583,7 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 		if err := validateInterveneRun(run, expectedRev); err != nil {
 			return err
 		}
-		if run.Policy != PolicyModel || run.ModelID != preRun.ModelID {
+		if run.Policy != preRun.Policy || run.ModelID != preRun.ModelID {
 			return ConflictError("run policy changed concurrently")
 		}
 

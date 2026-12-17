@@ -163,7 +163,7 @@ type AssignRequest struct {
 	CharacterID             string `json:"character_id" jsonschema:"Character identifier"`
 	Objective               string `json:"objective" jsonschema:"Objective to execute (only 'buy bread' is supported)"`
 	MaxDecisions            *int   `json:"max_decisions,omitempty" jsonschema:"Maximum decision budget (defaults to 3)"`
-	Policy                  string `json:"policy,omitempty" jsonschema:"Policy mode: 'fixture' (default deterministic) or 'model' (opt-in local inference)"`
+	Policy                  string `json:"policy,omitempty" jsonschema:"Policy mode: 'fixture' (default deterministic) or 'model' (local) or 'gemini' (remote); session assignments require 'fixture'"`
 	SessionID               string `json:"session_id,omitempty" jsonschema:"Optional durable session identifier to bind this assignment to"`
 	ExpectedSessionRevision *int   `json:"expected_session_revision,omitempty" jsonschema:"Expected current session revision (required when session_id is set)"`
 }
