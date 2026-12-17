@@ -11,17 +11,27 @@ const (
 	DefaultWorkerMaxPollInterval = 200 * time.Millisecond
 )
 
-// WorkerOptions configures the local SQLite background observation worker.
+// WorkerOptions configures the local SQLite background observation and opt-in shop worker.
 type WorkerOptions struct {
 	Once            bool
 	MinPollInterval time.Duration
 	MaxPollInterval time.Duration
+	ShopAdapter     DarkPawnsAdapter
 }
 
 // WorkerDrainStats summarizes work completed during one drain pass.
 type WorkerDrainStats struct {
-	Consumed   int
-	Suppressed int
+	Consumed       int
+	Suppressed     int
+	ShopSucceeded  int
+	ShopBlocked    int
+	ShopUnknown    int
+	ShopSuppressed int
+}
+
+func (st WorkerDrainStats) anyWork() bool {
+	return st.Consumed > 0 || st.Suppressed > 0 ||
+		st.ShopSucceeded > 0 || st.ShopBlocked > 0 || st.ShopUnknown > 0 || st.ShopSuppressed > 0
 }
 
 type workerStepOutcome int
@@ -36,7 +46,13 @@ const (
 // in FIFO order (skipping paused sessions without mutating them) and suppresses
 // permanently ineligible observations (stopped sessions, stale run revisions,
 // manual intervention, exhausted budgets, or ownership mismatches).
+// When an opt-in DarkPawnsAdapter is configured on the Service, it also drains
+// eligible queued session.shop jobs.
 func (s *Service) DrainBackground(ctx context.Context) (WorkerDrainStats, error) {
+	return s.drainBackgroundWithAdapter(ctx, s.getDarkPawnsAdapter())
+}
+
+func (s *Service) drainBackgroundWithAdapter(ctx context.Context, adapter DarkPawnsAdapter) (WorkerDrainStats, error) {
 	store, err := s.ensureStore(ctx)
 	if err != nil {
 		return WorkerDrainStats{}, err
@@ -53,24 +69,55 @@ func (s *Service) DrainBackground(ctx context.Context) (WorkerDrainStats, error)
 		}
 		switch outcome {
 		case workerStepIdle:
-			return stats, nil
+			goto drainShop
 		case workerStepConsumed:
 			stats.Consumed++
 		case workerStepSuppressed:
 			stats.Suppressed++
 		}
 	}
+
+drainShop:
+	if adapter == nil {
+		return stats, nil
+	}
+	for {
+		if ctx.Err() != nil {
+			return stats, SanitizeError(ctx.Err())
+		}
+		outcome, err := s.processNextShopJob(ctx, store, adapter)
+		if err != nil {
+			return stats, SanitizeError(err)
+		}
+		switch outcome {
+		case shopStepIdle:
+			return stats, nil
+		case shopStepSucceeded:
+			stats.ShopSucceeded++
+		case shopStepBlocked:
+			stats.ShopBlocked++
+		case shopStepUnknown:
+			stats.ShopUnknown++
+		case shopStepSuppressed:
+			stats.ShopSuppressed++
+		}
+	}
 }
 
 // RunWorker executes the local background worker loop.
-// When opts.Once is true, it drains currently eligible observations and returns immediately.
-// Otherwise it runs continuously until ctx is cancelled, using bounded idle waits with no hot polling.
+// When opts.Once is true, it drains currently eligible observations (and shop jobs when opted in)
+// and returns immediately. Otherwise it runs continuously until ctx is cancelled, using bounded
+// idle waits with no hot polling.
 func (s *Service) RunWorker(ctx context.Context, opts WorkerOptions) error {
 	if _, err := s.ensureStore(ctx); err != nil {
 		return err
 	}
+	adapter := opts.ShopAdapter
+	if adapter == nil {
+		adapter = s.getDarkPawnsAdapter()
+	}
 	if opts.Once {
-		_, err := s.DrainBackground(ctx)
+		_, err := s.drainBackgroundWithAdapter(ctx, adapter)
 		return err
 	}
 
@@ -91,12 +138,12 @@ func (s *Service) RunWorker(ctx context.Context, opts WorkerOptions) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		stats, err := s.DrainBackground(ctx)
+		stats, err := s.drainBackgroundWithAdapter(ctx, adapter)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-		} else if stats.Consumed > 0 || stats.Suppressed > 0 {
+		} else if stats.anyWork() {
 			wait = minWait
 		}
 
@@ -107,7 +154,7 @@ func (s *Service) RunWorker(ctx context.Context, opts WorkerOptions) error {
 			return nil
 		case <-timer.C:
 		}
-		if stats.Consumed == 0 && stats.Suppressed == 0 && wait < maxWait {
+		if !stats.anyWork() && wait < maxWait {
 			wait *= 2
 			if wait > maxWait {
 				wait = maxWait

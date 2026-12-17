@@ -14,14 +14,18 @@ import (
 
 // Service implements all Pawn Harness operations shared by CLI and MCP transports.
 type Service struct {
-	dbPath             string
-	mu                 sync.Mutex
-	store              *Store
-	policy             Policy
-	guard              Guard
-	fixture            ShopFixture
-	modelTimeout       time.Duration
-	beforeWorkerCommit func(ctx context.Context, conn *sql.Conn) error
+	dbPath                    string
+	mu                        sync.Mutex
+	store                     *Store
+	policy                    Policy
+	guard                     Guard
+	fixture                   ShopFixture
+	modelTimeout              time.Duration
+	shopAdapter               DarkPawnsAdapter
+	beforeWorkerCommit        func(ctx context.Context, conn *sql.Conn) error
+	afterShopClaim            func(ctx context.Context, runID, claimID string) error
+	beforeShopPurchasePending func(ctx context.Context, runID, claimID string) error
+	afterShopPurchasePending  func(ctx context.Context, runID, claimID string) error
 }
 
 // NewService creates a Service backed by the SQLite file at dbPath.
@@ -85,6 +89,7 @@ func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (Capabi
 		"session.pause",
 		"session.resume",
 		"session.stop",
+		"session.shop",
 	}
 	return CapabilitiesResult{
 		SchemaVersion:     SchemaVersion,
@@ -839,6 +844,9 @@ func (s *Service) applyFixtureObservationTx(
 func validateInterveneRun(run *RunState, expectedRev int) error {
 	if run == nil {
 		return InvalidError("run not found")
+	}
+	if run.Fixture != FixtureName {
+		return ConflictError("session-bound shop runs cannot be advanced via fixture intervene")
 	}
 	if run.Status == StatusCancelled {
 		return ConflictError("run is cancelled")

@@ -46,7 +46,7 @@ func TestSessionCapabilitiesAndWireContract(t *testing.T) {
 	}
 	wantSessionOps := []string{
 		"session.start", "session.list", "session.attach", "session.events",
-		"session.pause", "session.resume", "session.stop",
+		"session.pause", "session.resume", "session.stop", "session.shop",
 	}
 	if !reflect.DeepEqual(caps.Sessions.Operations, wantSessionOps) {
 		t.Fatalf("sessions.operations = %v, want %v", caps.Sessions.Operations, wantSessionOps)

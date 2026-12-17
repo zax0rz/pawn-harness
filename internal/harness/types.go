@@ -7,6 +7,7 @@ const (
 	SessionVersion    = "sessions.v1"
 	BackgroundVersion = "background.v1"
 	FixtureName       = "synthetic_shop"
+	FixtureDarkPawns  = "darkpawns_mcp"
 	FixtureMode       = "offline_synthetic"
 
 	PolicyFixture = "fixture"
@@ -41,10 +42,14 @@ const (
 )
 
 const (
-	StatusBlocked   = "blocked"
-	StatusSucceeded = "succeeded"
-	StatusExhausted = "exhausted"
-	StatusCancelled = "cancelled"
+	StatusQueued          = "queued"
+	StatusClaimed         = "claimed"
+	StatusPurchasePending = "purchase_pending"
+	StatusBlocked         = "blocked"
+	StatusSucceeded       = "succeeded"
+	StatusExhausted       = "exhausted"
+	StatusCancelled       = "cancelled"
+	StatusUnknown         = "unknown"
 )
 
 const (
@@ -63,7 +68,17 @@ const (
 	ReasonSessionStopped        = "session_stopped"
 	ReasonModelNonBuyAction     = "model_non_buy_action"
 	ReasonModelInvalidOutput    = "model_invalid_output"
-	ReasonModelProviderError    = "model_provider_error"
+	ReasonModelProviderError         = "model_provider_error"
+	ReasonShopQueued                 = "shop_queued"
+	ReasonShopClaimed                = "shop_claimed"
+	ReasonPurchasePending            = "purchase_pending"
+	ReasonCharacterMismatch          = "character_mismatch"
+	ReasonConnectFailed              = "connect_failed"
+	ReasonSessionPaused              = "session_paused"
+	ReasonSessionStoppedInFlight     = "session_stopped_in_flight"
+	ReasonSessionStoppedAfterPending = "session_stopped_after_purchase_pending"
+	ReasonBuyOutcomeUnknown          = "buy_outcome_unknown"
+	ReasonContextCancelled           = "context_cancelled"
 )
 
 const (
@@ -104,6 +119,13 @@ const (
 	EventSessionPaused  = "session.paused"
 	EventSessionResumed = "session.resumed"
 	EventSessionStopped = "session.stopped"
+
+	EventShopQueued          = "shop.queued"
+	EventShopClaimed         = "shop.claimed"
+	EventShopPurchasePending = "shop.purchase_pending"
+	EventShopSucceeded       = "shop.succeeded"
+	EventShopBlocked         = "shop.blocked"
+	EventShopUnknown         = "shop.unknown"
 )
 
 // CapabilitiesRequest is the empty input for the capabilities operation.
@@ -299,6 +321,13 @@ type SessionEventsRequest struct {
 type SessionControlRequest struct {
 	SessionID        string `json:"session_id" jsonschema:"Session identifier"`
 	RequestID        string `json:"request_id" jsonschema:"Idempotency key for this session control request"`
+	ExpectedRevision *int   `json:"expected_revision" jsonschema:"Expected current session revision for optimistic concurrency"`
+}
+
+// SessionShopRequest queues one bounded Dark Pawns bread-purchase job for an idle session.
+type SessionShopRequest struct {
+	SessionID        string `json:"session_id" jsonschema:"Session identifier"`
+	RequestID        string `json:"request_id" jsonschema:"Idempotency key for this session.shop request"`
 	ExpectedRevision *int   `json:"expected_revision" jsonschema:"Expected current session revision for optimistic concurrency"`
 }
 

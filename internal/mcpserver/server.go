@@ -88,6 +88,11 @@ func New(svc *harness.Service, logOut io.Writer) *mcp.Server {
 		Description: "Stop an idle, active, or paused durable session and cancel any pending work.",
 	}, svc.SessionStop)
 
+	registerTool(server, &mcp.Tool{
+		Name:        "session.shop",
+		Description: "Queue one bounded bread purchase for an idle durable session without inline game I/O.",
+	}, svc.SessionShop)
+
 	return server
 }
 

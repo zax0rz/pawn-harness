@@ -94,6 +94,11 @@ func Run(ctx context.Context, svc *harness.Service, args []string, stdin io.Read
 		if err = decodeStrict(raw, &req); err == nil {
 			result, err = svc.SessionStop(ctx, req)
 		}
+	case "session.shop":
+		var req harness.SessionShopRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.SessionShop(ctx, req)
+		}
 	default:
 		err = harness.InvalidError("unknown operation")
 	}
