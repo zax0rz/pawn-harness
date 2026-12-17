@@ -44,6 +44,7 @@ func assertErrorCode(t *testing.T, err error, wantCode harness.ErrorCode, wantEx
 }
 
 func TestCapabilitiesDiscoveryAndNoFalseClaims(t *testing.T) {
+	t.Setenv(harness.EnvGeminiKey, "")
 	svc, _ := newTestService(t)
 	caps, err := svc.Capabilities(context.Background(), harness.CapabilitiesRequest{})
 	if err != nil {

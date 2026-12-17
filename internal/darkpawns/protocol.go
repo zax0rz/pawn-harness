@@ -2,10 +2,12 @@ package darkpawns
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -67,6 +69,7 @@ type roomSlot struct {
 }
 
 type inventorySlot struct {
+	contents   [32]byte
 	Present    bool
 	Known      bool
 	Fresh      bool
@@ -297,6 +300,7 @@ func parseInventorySlot(state map[string]any) (inventorySlot, error) {
 		return inventorySlot{}, errProtocolData
 	}
 	breadCount := 0
+	var inventory []string
 	for _, rawItem := range items {
 		itemMap, ok := rawItem.(map[string]any)
 		if !ok {
@@ -311,10 +315,17 @@ func parseInventorySlot(state map[string]any) (inventorySlot, error) {
 				return inventorySlot{}, errProtocolData
 			}
 		}
+		entry, err := json.Marshal([]any{name, itemMap["vnum"]})
+		if err != nil {
+			return inventorySlot{}, errProtocolData
+		}
+		inventory = append(inventory, string(entry))
 		if normalizeItemName(name) == breadItemExact {
 			breadCount++
 		}
 	}
+	slices.Sort(inventory)
+	out.contents = sha256.Sum256([]byte(strings.Join(inventory, "\n")))
 	out.BreadCount = breadCount
 	out.Valid = true
 	return out, nil

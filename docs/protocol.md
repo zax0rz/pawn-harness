@@ -27,4 +27,4 @@ Without `PAWN_DB` the database is in the platform user configuration directory u
 
 ## Optional inference
 
-`assign` accepts `policy` set to `fixture` (default) or `model`. Query `capabilities` for policy configuration. Only the scripted fixture is deterministic by contract. A successful configuration check does not establish provider availability. See [model setup](model.md) for the endpoint, sample supervisor and concurrency limits.
+`assign` accepts `policy` set to `fixture` (default), `model` (local) or [`gemini`](gemini.md) (remote). Query `capabilities` for policy configuration. Only the scripted fixture is deterministic by contract. A successful configuration check does not establish provider availability. See [model setup](model.md) for the endpoint, sample supervisor and concurrency limits.

@@ -768,3 +768,29 @@ func TestMCPSessionShopSchemaContractAndInterveneIsolation(t *testing.T) {
 		t.Fatalf("expected conflict error on fixture intervene of shop run, got %+v", intRes)
 	}
 }
+
+func TestGeminiDiscoveryAndMissingGold(t *testing.T) {
+	t.Setenv(harness.EnvGeminiKey, "dummy-test-only")
+	session, _ := connectTestMCP(t, filepath.Join(t.TempDir(), "gemini.db"))
+	call := func(name string, args map[string]any) *mcp.CallToolResult {
+		r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	caps := decodeToolResult[harness.CapabilitiesResult](t, call("capabilities", map[string]any{}))
+	if !slices.Contains(caps.SupportedPolicies, harness.PolicyGemini) || caps.OfflineOnly {
+		t.Fatal("Gemini not advertised")
+	}
+	res := call("assign", map[string]any{"request_id": "test-start", "character_id": "scout", "objective": "buy bread", "policy": "gemini"})
+	run := decodeToolResult[harness.RunState](t, res)
+	if run.ModelID != harness.GeminiModel || run.Commands != 0 || run.Reason != harness.ReasonUnknownGold {
+		t.Fatal("missing gold must block")
+	}
+	t.Setenv(harness.EnvGeminiKey, "")
+	denied := call("intervene", map[string]any{"run_id": run.RunID, "request_id": "after-disable", "expected_revision": run.Revision, "gold": 5})
+	if !denied.IsError {
+		t.Fatal("disabled policy resumed")
+	}
+}

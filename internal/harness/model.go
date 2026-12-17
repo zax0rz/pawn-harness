@@ -58,6 +58,7 @@ type ModelConfig struct {
 
 // ModelAttemptResult records the sanitized outcome of a single local model inference attempt.
 type ModelAttemptResult struct {
+	Choice       *ChoiceEvidence
 	ModelID      string
 	PromptDigest string
 	Raw          string

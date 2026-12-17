@@ -25,12 +25,12 @@ func New(svc *harness.Service, logOut io.Writer) *mcp.Server {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "capabilities",
-		Description: "Discover supported harness operations, deterministic fixture metadata, opt-in local model policy availability, and operational limits.",
+		Description: "Discover supported harness operations, deterministic fixture metadata, opt-in model policy availability, and operational limits.",
 	}, svc.Capabilities)
 
 	registerTool(server, &mcp.Tool{
 		Name:        "assign",
-		Description: "Start a synthetic shop run (default deterministic fixture or opt-in local model policy), step once automatically, and return run state.",
+		Description: "Start a synthetic shop run (default deterministic fixture or opt-in model policy), step once automatically, and return run state.",
 	}, svc.Assign)
 
 	registerTool(server, &mcp.Tool{

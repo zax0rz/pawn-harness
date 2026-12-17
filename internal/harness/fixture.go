@@ -408,6 +408,9 @@ func stepModelWithAttempt(guard Guard, fixture ShopFixture, run *RunState, attem
 		"parsed_key":    attempt.ParsedKey,
 		"success":       attempt.Success,
 	}
+	if attempt.Choice != nil {
+		attemptData["choice_evidence"] = attempt.Choice
+	}
 	if attempt.RawTruncated {
 		attemptData["raw_truncated"] = true
 	}

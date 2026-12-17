@@ -54,7 +54,7 @@ type Session struct {
 	modelTimeout      time.Duration
 	waitMS            int
 	loadModelConfig   modelLoaderFunc
-	invokeLocalModel  modelInvokerFunc
+	invokeModel       modelInvokerFunc
 }
 
 // Connect validates Dark Pawns environment configuration, spawns the configured MCP
@@ -142,15 +142,26 @@ func connectWithCaller(ctx context.Context, caller toolCaller) (*Session, error)
 }
 
 func newSession(caller toolCaller) *Session {
-	return &Session{
+	sess := &Session{
 		caller:            caller,
 		callTimeout:       defaultCallTimeout,
 		disconnectTimeout: defaultDisconnectTimeout,
 		modelTimeout:      defaultModelTimeout,
 		waitMS:            defaultSendWaitMS,
 		loadModelConfig:   harness.LoadModelConfig,
-		invokeLocalModel:  harness.InvokeLocalModel,
+		invokeModel:       harness.InvokeLocalModel,
 	}
+	switch os.Getenv("PAWN_DP_PROVIDER") {
+	case "", harness.PolicyModel:
+	case harness.PolicyGemini:
+		sess.loadModelConfig = func() (harness.ModelConfig, error) { return harness.LoadPolicyConfig(harness.PolicyGemini) }
+		sess.invokeModel = harness.InvokeGemini
+	default:
+		sess.loadModelConfig = func() (harness.ModelConfig, error) {
+			return harness.ModelConfig{}, harness.InvalidError("unsupported player provider")
+		}
+	}
+	return sess
 }
 
 // SetBeforeBuy registers the durable intent acknowledgement hook invoked immediately
@@ -242,6 +253,14 @@ func (s *Session) Shop(ctx context.Context) (Result, error) {
 	s.shopUsed = true
 	s.mu.Unlock()
 
+	return s.runShop(ctx, false, 0)
+}
+
+func (s *Session) runShop(ctx context.Context, checkInitialRoom bool, expectedRoom int) (Result, error) {
+	res := Result{
+		Status:   StatusBlocked,
+		Commands: []string{},
+	}
 	if err := ctx.Err(); err != nil {
 		res.Reason = ReasonContextCancelled
 		return res, harness.UnavailableError("request cancelled")
@@ -253,7 +272,7 @@ func (s *Session) Shop(ctx context.Context) (Result, error) {
 		res.Reason = reason
 		return res, err
 	}
-	if blockReason := applyPreSpendState(lookPayload, &res, false, 0); blockReason != "" {
+	if blockReason := applyPreSpendState(lookPayload, &res, checkInitialRoom, expectedRoom); blockReason != "" {
 		res.Reason = blockReason
 		return res, nil
 	}
@@ -293,7 +312,8 @@ func (s *Session) Shop(ctx context.Context) (Result, error) {
 		BreadPrice: res.Price,
 	}
 
-	attempt, invErr := s.invokeLocalModel(ctx, modelCfg, 1, shopState, s.modelTimeout)
+	attempt, invErr := s.invokeModel(ctx, modelCfg, 1, shopState, s.modelTimeout)
+	res.Choice = attempt.Choice
 	res.ModelID = attempt.ModelID
 	res.PromptDigest = attempt.PromptDigest
 	res.Raw = sanitizeModelRaw(attempt.Raw)
@@ -437,7 +457,10 @@ func (s *Session) Shop(ctx context.Context) (Result, error) {
 
 func (s *Session) sendGameCommand(ctx context.Context, command string, res *Result) (toolPayload, string, error) {
 	res.Commands = append(res.Commands, command)
+	return s.sendCommand(ctx, command)
+}
 
+func (s *Session) sendCommand(ctx context.Context, command string) (toolPayload, string, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()

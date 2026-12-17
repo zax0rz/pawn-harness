@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +28,8 @@ type play struct {
 	journal   *os.File
 	attempted bool
 	result    *darkpawns.Result
+	route     []string
+	food      *darkpawns.ErrandResult
 }
 type connection struct {
 	Connected bool `json:"connected"`
@@ -39,15 +42,20 @@ var errPlay = errors.New("local play unavailable")
 func EnablePlay(s *mcp.Server, path string) func() {
 	p := &play{path: path, open: func(ctx context.Context) (player, error) { return darkpawns.Connect(ctx) }}
 	registerTool(s, &mcp.Tool{Name: "dp_connect", Description: "Log in the configured local mortal once and reserve this run."}, p.connect)
-	registerTool(s, &mcp.Tool{Name: "dp_shop", Description: "Attempt one supervised bread purchase. Repeated calls return the saved result."}, p.shop)
+	if route := os.Getenv("PAWN_DP_ROUTE"); route != "" {
+		p.route = strings.Fields(route)
+		registerTool(s, &mcp.Tool{Name: "dp_errand", Description: "Follow the operator route, attempt one bread purchase and eat the confirmed loaf. Repeats return the saved result."}, p.errand)
+	} else {
+		registerTool(s, &mcp.Tool{Name: "dp_shop", Description: "Attempt one supervised bread purchase. Repeated calls return the saved result."}, p.shop)
+	}
 	registerTool(s, &mcp.Tool{Name: "dp_disconnect", Description: "End the local player session."}, p.disconnect)
 	return func() { _, _ = p.disconnect(context.Background(), empty{}) }
 }
 
-func (p *play) record(event string, result *darkpawns.Result) error {
+func (p *play) record(event string, result any) error {
 	if err := json.NewEncoder(p.journal).Encode(struct {
-		Event  string            `json:"event"`
-		Result *darkpawns.Result `json:"result,omitempty"`
+		Event  string `json:"event"`
+		Result any    `json:"result,omitempty"`
 	}{event, result}); err != nil {
 		return errPlay
 	}
@@ -91,27 +99,44 @@ func (p *play) connect(ctx context.Context, _ empty) (connection, error) {
 	return connection{true}, nil
 }
 
+type walker interface {
+	Errand(context.Context, []string) (darkpawns.ErrandResult, error)
+}
+
+func (p *play) errand(ctx context.Context, _ empty) (darkpawns.ErrandResult, error) {
+	return once(ctx, p, &p.food, func(ctx context.Context) (darkpawns.ErrandResult, error) {
+		return p.session.(walker).Errand(ctx, p.route)
+	})
+}
+
 func (p *play) shop(ctx context.Context, _ empty) (darkpawns.Result, error) {
+	return once(ctx, p, &p.result, func(ctx context.Context) (darkpawns.Result, error) {
+		return p.session.Shop(ctx)
+	})
+}
+
+func once[T any](ctx context.Context, p *play, cache **T, run func(context.Context) (T, error)) (T, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.result != nil {
-		return *p.result, nil
+	var zero T
+	if *cache != nil {
+		return **cache, nil
 	}
 	if p.session == nil || p.attempted {
-		return darkpawns.Result{}, errPlay
+		return zero, errPlay
 	}
 	p.attempted = true
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	r, err := p.session.Shop(ctx)
+	r, err := run(ctx)
 	event := "completed"
 	if err != nil {
 		event = "failed"
 	}
-	if p.record(event, &r) != nil || (err != nil && r.Reason == "") {
-		return darkpawns.Result{}, errPlay
+	if p.record(event, &r) != nil {
+		return zero, errPlay
 	}
-	p.result = &r
+	*cache = &r
 	return r, nil
 }
 
