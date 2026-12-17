@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	dbSchemaVersion  = 4
+	dbSchemaVersion  = 5
 	sqliteBusyCode   = 5
 	sqliteLockedCode = 6
 	busyRetryBudget  = 5 * time.Second
@@ -124,6 +124,33 @@ CREATE INDEX IF NOT EXISTS idx_background_observations_pending_id
 CREATE INDEX IF NOT EXISTS idx_background_observations_session_pending
 	ON background_observations(session_id)
 	WHERE status = 'pending';
+`
+
+const schemaV5ShopJobsSQL = `
+CREATE TABLE IF NOT EXISTS shop_jobs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id TEXT NOT NULL UNIQUE,
+	session_id TEXT NOT NULL,
+	character_id TEXT NOT NULL,
+	status TEXT NOT NULL CHECK (status IN ('queued', 'claimed', 'purchase_pending', 'succeeded', 'blocked', 'unknown', 'cancelled')),
+	claim_id TEXT NOT NULL DEFAULT '',
+	resolved_reason TEXT NOT NULL DEFAULT '',
+	buy_sent INTEGER NOT NULL DEFAULT 0 CHECK (buy_sent IN (0, 1)),
+	created_at TEXT NOT NULL,
+	claimed_at TEXT NOT NULL DEFAULT '',
+	purchase_pending_at TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL,
+	FOREIGN KEY (run_id) REFERENCES runs(run_id),
+	FOREIGN KEY (session_id) REFERENCES sessions(session_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_shop_jobs_queued_id
+	ON shop_jobs(id)
+	WHERE status = 'queued';
+
+CREATE INDEX IF NOT EXISTS idx_shop_jobs_unresolved
+	ON shop_jobs(id)
+	WHERE status IN ('claimed', 'purchase_pending', 'unknown');
 `
 
 // DefaultDBPath resolves the SQLite database path from PAWN_DB or the user's config directory.
@@ -236,6 +263,9 @@ func (s *Store) init(ctx context.Context) error {
 			return err
 		}
 		if err := migrateBackgroundSchema(ctx, conn); err != nil {
+			return err
+		}
+		if err := migrateShopSchema(ctx, conn, userVersion); err != nil {
 			return err
 		}
 		if _, err := conn.ExecContext(
@@ -464,6 +494,27 @@ func migrateBackgroundSchema(ctx context.Context, conn *sql.Conn) error {
 	return nil
 }
 
+func migrateShopSchema(ctx context.Context, conn *sql.Conn, prevVersion int) error {
+	if _, err := conn.ExecContext(ctx, schemaV5ShopJobsSQL); err != nil {
+		return err
+	}
+	if prevVersion < 5 {
+		if _, err := conn.ExecContext(ctx, `DROP INDEX IF EXISTS idx_runs_one_nonterminal_per_session;`); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_one_nonterminal_per_session
+			ON runs(session_id)
+			WHERE session_id != ''
+			  AND status NOT IN ('succeeded', 'exhausted', 'cancelled')
+			  AND NOT (fixture = 'darkpawns_mcp' AND status = 'blocked');
+	`); err != nil {
+		return err
+	}
+	return nil
+}
+
 func insertRun(ctx context.Context, conn *sql.Conn, run RunState, now string) error {
 	return insertRunWithSession(ctx, conn, run, "", now)
 }
@@ -508,6 +559,47 @@ func updateRun(ctx context.Context, conn *sql.Conn, run RunState, expectedPrevRe
 		 WHERE run_id = ? AND revision = ?`,
 		run.Revision, run.Status, run.Decisions, run.Commands, run.Reason,
 		goldKnown, gold, run.State.Bread, now,
+		run.RunID, expectedPrevRevision,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ConflictError("stale expected_revision")
+	}
+	return nil
+}
+
+func updateShopRun(ctx context.Context, conn *sql.Conn, run RunState, expectedPrevRevision int, now string) error {
+	goldKnown := 0
+	var gold any
+	if run.State.GoldKnown && run.State.Gold != nil {
+		goldKnown = 1
+		gold = *run.State.Gold
+	}
+	bread := run.State.Bread
+	if bread < 0 {
+		bread = 0
+	}
+	if bread > 1 {
+		bread = 1
+	}
+	breadPrice := run.State.BreadPrice
+	if breadPrice < 0 {
+		breadPrice = 0
+	}
+	res, err := conn.ExecContext(
+		ctx,
+		`UPDATE runs SET
+			revision = ?, status = ?, model_id = ?, decisions = ?, commands = ?, reason = ?,
+			gold_known = ?, gold = ?, bread = ?, bread_price = ?, updated_at = ?
+		 WHERE run_id = ? AND revision = ?`,
+		run.Revision, run.Status, run.ModelID, run.Decisions, run.Commands, run.Reason,
+		goldKnown, gold, bread, breadPrice, now,
 		run.RunID, expectedPrevRevision,
 	)
 	if err != nil {
@@ -674,8 +766,11 @@ func hasNonterminalRunForSession(ctx context.Context, conn *sql.Conn, sessionID 
 	var count int
 	err := conn.QueryRowContext(
 		ctx,
-		`SELECT COUNT(1) FROM runs WHERE session_id = ? AND status NOT IN (?, ?, ?)`,
-		sessionID, StatusSucceeded, StatusExhausted, StatusCancelled,
+		`SELECT COUNT(1) FROM runs
+		 WHERE session_id = ?
+		   AND status NOT IN (?, ?, ?)
+		   AND NOT (fixture = ? AND status = ?)`,
+		sessionID, StatusSucceeded, StatusExhausted, StatusCancelled, FixtureDarkPawns, StatusBlocked,
 	).Scan(&count)
 	return count > 0, err
 }
@@ -1006,4 +1101,214 @@ func suppressPendingBackgroundObservationsForSession(ctx context.Context, conn *
 		backgroundStatusSuppressed, reason, now, sessionID, backgroundStatusPending,
 	)
 	return err
+}
+
+const (
+	shopJobStatusQueued          = "queued"
+	shopJobStatusClaimed         = "claimed"
+	shopJobStatusPurchasePending = "purchase_pending"
+	shopJobStatusSucceeded       = "succeeded"
+	shopJobStatusBlocked         = "blocked"
+	shopJobStatusUnknown         = "unknown"
+	shopJobStatusCancelled       = "cancelled"
+)
+
+type shopJob struct {
+	ID                int64
+	RunID             string
+	SessionID         string
+	CharacterID       string
+	Status            string
+	ClaimID           string
+	ResolvedReason    string
+	BuySent           bool
+	CreatedAt         string
+	ClaimedAt         string
+	PurchasePendingAt string
+	UpdatedAt         string
+}
+
+func insertShopJob(ctx context.Context, conn *sql.Conn, job shopJob) error {
+	buySent := 0
+	if job.BuySent {
+		buySent = 1
+	}
+	_, err := conn.ExecContext(
+		ctx,
+		`INSERT INTO shop_jobs(
+			run_id, session_id, character_id, status, claim_id, resolved_reason,
+			buy_sent, created_at, claimed_at, purchase_pending_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		job.RunID, job.SessionID, job.CharacterID, job.Status, job.ClaimID, job.ResolvedReason,
+		buySent, job.CreatedAt, job.ClaimedAt, job.PurchasePendingAt, job.UpdatedAt,
+	)
+	return err
+}
+
+func getShopJobByRunID(ctx context.Context, conn *sql.Conn, runID string) (*shopJob, error) {
+	var job shopJob
+	var buySent int
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT id, run_id, session_id, character_id, status, claim_id, resolved_reason,
+		        buy_sent, created_at, claimed_at, purchase_pending_at, updated_at
+		 FROM shop_jobs WHERE run_id = ?`,
+		runID,
+	).Scan(
+		&job.ID, &job.RunID, &job.SessionID, &job.CharacterID, &job.Status, &job.ClaimID,
+		&job.ResolvedReason, &buySent, &job.CreatedAt, &job.ClaimedAt, &job.PurchasePendingAt, &job.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	job.BuySent = buySent == 1
+	return &job, nil
+}
+
+func hasUnresolvedOrUnknownShopJob(ctx context.Context, conn *sql.Conn) (bool, error) {
+	var one int
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT 1 FROM shop_jobs WHERE status IN (?, ?, ?) LIMIT 1`,
+		shopJobStatusClaimed, shopJobStatusPurchasePending, shopJobStatusUnknown,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func hasCandidateShopJob(ctx context.Context, conn *sql.Conn) (bool, error) {
+	blocked, err := hasUnresolvedOrUnknownShopJob(ctx, conn)
+	if err != nil || blocked {
+		return false, err
+	}
+	var one int
+	err = conn.QueryRowContext(
+		ctx,
+		`SELECT 1
+		 FROM shop_jobs j
+		 LEFT JOIN sessions s ON s.session_id = j.session_id
+		 WHERE j.status = ? AND (s.status IS NULL OR s.status != ?)
+		 LIMIT 1`,
+		shopJobStatusQueued, SessionStatusPaused,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func getNextCandidateShopJob(ctx context.Context, conn *sql.Conn) (*shopJob, error) {
+	var job shopJob
+	var buySent int
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT j.id, j.run_id, j.session_id, j.character_id, j.status, j.claim_id,
+		        j.resolved_reason, j.buy_sent, j.created_at, j.claimed_at,
+		        j.purchase_pending_at, j.updated_at
+		 FROM shop_jobs j
+		 LEFT JOIN sessions s ON s.session_id = j.session_id
+		 WHERE j.status = ? AND (s.status IS NULL OR s.status != ?)
+		 ORDER BY j.id ASC
+		 LIMIT 1`,
+		shopJobStatusQueued, SessionStatusPaused,
+	).Scan(
+		&job.ID, &job.RunID, &job.SessionID, &job.CharacterID, &job.Status, &job.ClaimID,
+		&job.ResolvedReason, &buySent, &job.CreatedAt, &job.ClaimedAt,
+		&job.PurchasePendingAt, &job.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	job.BuySent = buySent == 1
+	return &job, nil
+}
+
+func claimShopJob(ctx context.Context, conn *sql.Conn, runID, claimID, now string) error {
+	res, err := conn.ExecContext(
+		ctx,
+		`UPDATE shop_jobs
+		 SET status = ?, claim_id = ?, claimed_at = ?, updated_at = ?
+		 WHERE run_id = ? AND status = ?`,
+		shopJobStatusClaimed, claimID, now, now, runID, shopJobStatusQueued,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ConflictError("shop job already claimed")
+	}
+	return nil
+}
+
+func markShopJobPurchasePending(ctx context.Context, conn *sql.Conn, runID, claimID, now string) error {
+	res, err := conn.ExecContext(
+		ctx,
+		`UPDATE shop_jobs
+		 SET status = ?, buy_sent = 1, purchase_pending_at = ?, updated_at = ?
+		 WHERE run_id = ? AND status = ? AND claim_id = ?`,
+		shopJobStatusPurchasePending, now, now, runID, shopJobStatusClaimed, claimID,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ConflictError("shop claim no longer valid")
+	}
+	return nil
+}
+
+func resolveShopJob(ctx context.Context, conn *sql.Conn, runID, expectedStatus, claimID, newStatus, reason string, buySent bool, now string) (bool, error) {
+	buyInt := 0
+	if buySent {
+		buyInt = 1
+	}
+	var res sql.Result
+	var err error
+	if claimID != "" {
+		res, err = conn.ExecContext(
+			ctx,
+			`UPDATE shop_jobs
+			 SET status = ?, resolved_reason = ?, buy_sent = ?, updated_at = ?
+			 WHERE run_id = ? AND status = ? AND claim_id = ?`,
+			newStatus, reason, buyInt, now, runID, expectedStatus, claimID,
+		)
+	} else {
+		res, err = conn.ExecContext(
+			ctx,
+			`UPDATE shop_jobs
+			 SET status = ?, resolved_reason = ?, buy_sent = ?, updated_at = ?
+			 WHERE run_id = ? AND status = ?`,
+			newStatus, reason, buyInt, now, runID, expectedStatus,
+		)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
 }

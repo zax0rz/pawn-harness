@@ -127,6 +127,12 @@ func newSessionEnv(t *testing.T) *sessionEnv {
 	t.Setenv("PAWN_DB", filepath.Join(t.TempDir(), "sessions.db"))
 	t.Setenv("PAWN_MODEL_URL", "")
 	t.Setenv("PAWN_MODEL_ID", "")
+	t.Setenv("PAWN_GEMINI_API_KEY", "")
+	t.Setenv("PAWN_DP_PROVIDER", "")
+	t.Setenv("PAWN_DP_ROUTE", "")
+	t.Setenv("PAWN_DP_MCP", "")
+	t.Setenv("PAWN_DP_WORKER", "")
+	t.Setenv("PAWN_DP_RUN", "")
 	e := &sessionEnv{
 		t:         t,
 		cli:       &sessionWire{t: t, name: "cli", bin: filepath.Join(dir, "pawn")},

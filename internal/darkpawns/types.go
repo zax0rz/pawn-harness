@@ -80,6 +80,7 @@ type Result struct {
 	RoomAfter        int                     `json:"room_after"`
 	RoomAfterKnown   bool                    `json:"room_after_known"`
 	BuySent          bool                    `json:"buy_sent"`
+	ModelInvoked     bool                    `json:"model_invoked"`
 	ModelID          string                  `json:"model_id,omitempty"`
 	Raw              string                  `json:"raw,omitempty"`
 	ParsedKey        string                  `json:"parsed_key,omitempty"`

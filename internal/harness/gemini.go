@@ -63,12 +63,15 @@ func invokeChoice(ctx context.Context, cfg ModelConfig, step int, state ShopStat
 	if timeout <= 0 {
 		timeout = ModelDefaultTimeout
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return ModelAttemptResult{}, UnavailableError("request cancelled")
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	input := fmt.Sprintf("Step %d. Room: Bakery. Gold: %d. Loaves carried: %d. Bread costs %d gold.", step, *state.Gold, state.Bread, state.BreadPrice)
 	const instructions = "Your goal is to buy one loaf of bread. Choose the next action based on the observation."
 	criteria := map[string]string{ModelActionInventory: "Check what you are carrying.", ModelActionBuyBread: "Buy one loaf at the listed price.", ModelActionLook: "Look around.", ModelActionWait: "Wait one turn."}
-	a := ModelAttemptResult{ModelID: GeminiModel, PromptDigest: "sha256:" + hashCanonical([]any{GeminiModel, input, instructions, criteria})}
+	a := ModelAttemptResult{ModelID: GeminiModel, PromptDigest: "sha256:" + hashCanonical([]any{GeminiModel, input, instructions, criteria}), Invoked: true}
 	start := time.Now()
 	r, err := decide(ctx, key, input, instructions, criteria)
 	a.HTTPStatus = r.HTTPStatus

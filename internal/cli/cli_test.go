@@ -410,3 +410,62 @@ func TestCLIBackgroundCapabilitiesAndAssignContract(t *testing.T) {
 		t.Fatalf("unexpected assign bg state: %+v", run)
 	}
 }
+
+func TestCLISessionShopContractRejectsExtraFieldsAndIntervene(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cli-shop.db")
+	svc := harness.NewService(dbPath)
+	defer func() { _ = svc.Close() }()
+
+	code, out, _ := runCLI(t, svc, []string{"session.start", "--json"}, `{"request_id":"csh-s1","character_id":"scout"}`)
+	if code != 0 {
+		t.Fatalf("session.start code=%d out=%s", code, out)
+	}
+	var started harness.SessionSnapshot
+	if err := json.Unmarshal([]byte(out), &started); err != nil {
+		t.Fatalf("unmarshal start: %v", err)
+	}
+
+	// Reject credentials, paths, model URLs, or commands in session.shop requests (exit 2 invalid).
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"extra_password", `{"session_id":"` + started.SessionID + `","request_id":"e1","expected_revision":1,"password":"secret"}`},
+		{"extra_mcp_path", `{"session_id":"` + started.SessionID + `","request_id":"e2","expected_revision":1,"mcp_path":"/tmp/mcp"}`},
+		{"extra_model_url", `{"session_id":"` + started.SessionID + `","request_id":"e3","expected_revision":1,"model_url":"http://127.0.0.1:8080/v1/chat/completions"}`},
+		{"extra_command", `{"session_id":"` + started.SessionID + `","request_id":"e4","expected_revision":1,"command":"buy bread"}`},
+		{"missing_rev", `{"session_id":"` + started.SessionID + `","request_id":"e5"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, _ := runCLI(t, svc, []string{"session.shop", "--json"}, tc.body)
+			if code != 2 || !strings.Contains(out, `"invalid"`) {
+				t.Fatalf("case %s: code=%d out=%s, want exit 2 invalid", tc.name, code, out)
+			}
+		})
+	}
+
+	// Valid session.shop returns active SessionSnapshot with run_id and no inline game I/O.
+	code, shopOut, _ := runCLI(t, svc, []string{"session.shop", "--json"}, `{"session_id":"`+started.SessionID+`","request_id":"csh-1","expected_revision":1}`)
+	if code != 0 {
+		t.Fatalf("session.shop code=%d out=%s", code, shopOut)
+	}
+	var snap harness.SessionSnapshot
+	if err := json.Unmarshal([]byte(shopOut), &snap); err != nil {
+		t.Fatalf("unmarshal shop snap: %v", err)
+	}
+	if snap.Status != harness.SessionStatusActive || snap.RunID == "" || snap.Run == nil || snap.Run.Status != harness.StatusQueued {
+		t.Fatalf("unexpected session.shop snapshot: %+v", snap)
+	}
+
+	// Fixture intervene on session-bound shop run MUST fail with exit 4 conflict.
+	code, intOut, _ := runCLI(t, svc, []string{"intervene", "--json"}, `{"run_id":"`+snap.RunID+`","request_id":"csh-int","expected_revision":1,"gold":10}`)
+	if code != 4 || !strings.Contains(intOut, `"conflict"`) {
+		t.Fatalf("intervene on shop run: code=%d out=%s, want exit 4 conflict", code, intOut)
+	}
+
+	// Exact retry returns original snapshot.
+	code, out2, _ := runCLI(t, svc, []string{"session.shop", "--json"}, `{"session_id":"`+started.SessionID+`","request_id":"csh-1","expected_revision":1}`)
+	if code != 0 || out2 != shopOut {
+		t.Fatalf("idempotent retry mismatch: code=%d out2=%s want=%s", code, out2, shopOut)
+	}
+}

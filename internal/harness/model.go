@@ -64,9 +64,12 @@ type ModelAttemptResult struct {
 	Raw          string
 	RawTruncated bool
 	ParsedKey    string
-	Success      bool
-	Error        string
-	HTTPStatus   int
+	// Invoked is explicit evidence that a model provider request was dispatched
+	// (false if cancelled or aborted before dispatch).
+	Invoked    bool
+	Success    bool
+	Error      string
+	HTTPStatus int
 }
 
 type chatMessage struct {
@@ -304,6 +307,9 @@ func InvokeLocalModel(ctx context.Context, cfg ModelConfig, step int, state Shop
 	if timeout <= 0 {
 		timeout = ModelDefaultTimeout
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return ModelAttemptResult{}, UnavailableError("request cancelled")
+	}
 
 	systemPrompt, userPrompt, promptDigest := BuildModelPrompt(step, state)
 	result := ModelAttemptResult{
@@ -357,6 +363,11 @@ func InvokeLocalModel(ctx context.Context, cfg ModelConfig, step int, state Shop
 			return errRedirectRejected
 		},
 	}
+
+	if ctx != nil && ctx.Err() != nil {
+		return ModelAttemptResult{}, UnavailableError("request cancelled")
+	}
+	result.Invoked = true
 
 	resp, err := client.Do(httpReq)
 	if err != nil {

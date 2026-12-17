@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/zax0rz/pawn-harness/internal/darkpawns"
 	"github.com/zax0rz/pawn-harness/internal/harness"
 )
 
@@ -37,6 +38,13 @@ func run(args []string) int {
 		return harness.ExitCode(harness.InvalidError("PAWN_DB is required"))
 	}
 
+	shopAdapter, shopEnabled, err := darkpawns.NewWorkerAdapterFromEnv()
+	if err != nil {
+		he := harness.SanitizeError(err)
+		_, _ = fmt.Fprintf(os.Stderr, "pawn-worker: %s: %s\n", he.Code, he.Message)
+		return harness.ExitCode(he)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -44,8 +52,11 @@ func run(args []string) int {
 	defer func() {
 		_ = svc.Close()
 	}()
+	if shopEnabled {
+		svc.SetDarkPawnsAdapter(shopAdapter)
+	}
 
-	if err := svc.RunWorker(ctx, harness.WorkerOptions{Once: once}); err != nil {
+	if err := svc.RunWorker(ctx, harness.WorkerOptions{Once: once, ShopAdapter: shopAdapter}); err != nil {
 		he := harness.SanitizeError(err)
 		_, _ = fmt.Fprintf(os.Stderr, "pawn-worker: %s: %s\n", he.Code, he.Message)
 		return harness.ExitCode(he)

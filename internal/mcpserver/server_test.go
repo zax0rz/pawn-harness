@@ -64,7 +64,7 @@ func TestMCPToolsMatchServiceSchemaAndSemantics(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "mcp.db")
 	session, _ := connectTestMCP(t, dbPath)
 
-	// Verify exact 13 registered tools (6 run operations + 7 session operations).
+	// Verify exact 14 registered tools (6 run operations + 8 session operations).
 	listRes, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
@@ -77,7 +77,7 @@ func TestMCPToolsMatchServiceSchemaAndSemantics(t *testing.T) {
 	wantNames := []string{
 		"assign", "capabilities", "events", "intervene", "observe", "review",
 		"session.attach", "session.events", "session.list", "session.pause",
-		"session.resume", "session.start", "session.stop",
+		"session.resume", "session.shop", "session.start", "session.stop",
 	}
 	if !reflect.DeepEqual(names, wantNames) {
 		t.Fatalf("MCP tool names = %v, want %v", names, wantNames)
@@ -672,6 +672,100 @@ func TestMCPBackgroundCapabilitiesSchemaAndAssignContract(t *testing.T) {
 	att := decodeToolResult[harness.SessionSnapshot](t, attRes)
 	if att.Status != harness.SessionStatusIdle || att.Run == nil || att.Run.Status != harness.StatusSucceeded || att.Run.Commands != 1 {
 		t.Fatalf("unexpected MCP attach after worker drain: %+v", att)
+	}
+}
+
+func TestMCPSessionShopSchemaContractAndInterveneIsolation(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "mcp-shop.db")
+	session, _ := connectTestMCP(t, dbPath)
+
+	// Verify session.shop tool schema exposes ONLY session_id, request_id, expected_revision.
+	listRes, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	foundShop := false
+	for _, tool := range listRes.Tools {
+		if tool.Name == "session.shop" {
+			foundShop = true
+			schemaBytes, _ := json.Marshal(tool.InputSchema)
+			schemaText := string(schemaBytes)
+			for _, reqField := range []string{`"session_id"`, `"request_id"`, `"expected_revision"`} {
+				if !strings.Contains(schemaText, reqField) {
+					t.Fatalf("session.shop schema missing %s: %s", reqField, schemaText)
+				}
+			}
+			for _, forbidden := range []string{"password", "pass", "credential", "path", "model", "command", "host", "port"} {
+				if strings.Contains(strings.ToLower(schemaText), forbidden) {
+					t.Fatalf("session.shop schema must not expose %q: %s", forbidden, schemaText)
+				}
+			}
+		}
+	}
+	if !foundShop {
+		t.Fatalf("session.shop tool not registered")
+	}
+
+	// Start idle session.
+	startRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session.start",
+		Arguments: map[string]any{"request_id": "msh-s1", "character_id": "scout"},
+	})
+	if err != nil {
+		t.Fatalf("session.start: %v", err)
+	}
+	started := decodeToolResult[harness.SessionSnapshot](t, startRes)
+
+	// Reject unknown fields (e.g. command / credentials).
+	badRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "session.shop",
+		Arguments: map[string]any{
+			"session_id":        started.SessionID,
+			"request_id":        "msh-bad",
+			"expected_revision": 1,
+			"command":           "buy bread",
+		},
+	})
+	if err != nil {
+		t.Fatalf("session.shop bad args protocol err: %v", err)
+	}
+	if !badRes.IsError {
+		t.Fatalf("expected IsError for extra field on session.shop")
+	}
+
+	// Valid session.shop -> SessionSnapshot with run_id and active status.
+	shopRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "session.shop",
+		Arguments: map[string]any{
+			"session_id":        started.SessionID,
+			"request_id":        "msh-1",
+			"expected_revision": 1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("session.shop: %v", err)
+	}
+	snap := decodeToolResult[harness.SessionSnapshot](t, shopRes)
+	if snap.Status != harness.SessionStatusActive || snap.RunID == "" || snap.Run == nil || snap.Run.Status != harness.StatusQueued {
+		t.Fatalf("unexpected session.shop snapshot: %+v", snap)
+	}
+
+	// Fixture intervene on shop run -> IsError conflict.
+	intRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "intervene",
+		Arguments: map[string]any{
+			"run_id":            snap.RunID,
+			"request_id":        "msh-int",
+			"expected_revision": 1,
+			"gold":              5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("intervene: %v", err)
+	}
+	if !intRes.IsError || !strings.Contains(intRes.Content[0].(*mcp.TextContent).Text, `"conflict"`) {
+		t.Fatalf("expected conflict error on fixture intervene of shop run, got %+v", intRes)
 	}
 }
 

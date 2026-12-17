@@ -429,12 +429,110 @@ func (s *Service) sessionControl(ctx context.Context, op string, req SessionCont
 		case "session.stop":
 			newStatus = SessionStatusStopped
 			cancelledPending := false
+			preservedUncertainty := false
+			unresolvedClaim := false
 			if sess.CurrentRunID != "" {
 				run, err := getRun(ctx, conn, sess.CurrentRunID)
 				if err != nil {
 					return err
 				}
-				if run != nil && !isRunTerminal(run.Status) {
+				if run != nil && run.Fixture == FixtureDarkPawns {
+					job, err := getShopJobByRunID(ctx, conn, run.RunID)
+					if err != nil {
+						return err
+					}
+					if job != nil {
+						switch job.Status {
+						case shopJobStatusQueued:
+							if _, err := resolveShopJob(ctx, conn, run.RunID, shopJobStatusQueued, "", shopJobStatusCancelled, ReasonSessionStopped, false, now); err != nil {
+								return err
+							}
+							cancelledPending = true
+							prevRunRev := run.Revision
+							run.Revision = prevRunRev + 1
+							run.Status = StatusCancelled
+							run.Reason = ReasonSessionStopped
+							if err := updateShopRun(ctx, conn, *run, prevRunRev, now); err != nil {
+								return err
+							}
+							lastRunSeq, err := getLastEventSeq(ctx, conn, run.RunID)
+							if err != nil {
+								return err
+							}
+							cancelEvent := PendingEvent{
+								Type:    EventRunCancelled,
+								Actor:   ActorHarness,
+								Summary: "run cancelled: session stopped",
+								Data: map[string]any{
+									"reason":        ReasonSessionStopped,
+									"session_id":    sessionID,
+									"decisions":     run.Decisions,
+									"max_decisions": run.MaxDecisions,
+									"commands":      run.Commands,
+								},
+							}
+							if err := insertEvents(ctx, conn, run.RunID, run.Revision, lastRunSeq, []PendingEvent{cancelEvent}, now); err != nil {
+								return err
+							}
+							sessPending = append(sessPending, mirrorRunEvents(run.RunID, run.Revision, lastRunSeq, []PendingEvent{cancelEvent})...)
+
+						case shopJobStatusClaimed:
+							// Keep claim unresolved until a live worker proves no-spend at beforeBuy fence,
+							// or indefinitely if the worker crashed, preserving uncertainty.
+							preservedUncertainty = true
+							unresolvedClaim = true
+							prevRunRev := run.Revision
+							run.Revision = prevRunRev + 1
+							run.Status = StatusUnknown
+							run.Reason = ReasonSessionStoppedInFlight
+							if err := updateShopRun(ctx, conn, *run, prevRunRev, now); err != nil {
+								return err
+							}
+
+						case shopJobStatusPurchasePending:
+							// Manual stop after purchase_pending reservation MUST preserve uncertainty.
+							preservedUncertainty = true
+							if _, err := resolveShopJob(ctx, conn, run.RunID, shopJobStatusPurchasePending, job.ClaimID, shopJobStatusUnknown, ReasonSessionStoppedAfterPending, true, now); err != nil {
+								return err
+							}
+							prevRunRev := run.Revision
+							run.Revision = prevRunRev + 1
+							run.Status = StatusUnknown
+							run.Reason = ReasonSessionStoppedAfterPending
+							run.State.Bread = 0
+							if err := updateShopRun(ctx, conn, *run, prevRunRev, now); err != nil {
+								return err
+							}
+							lastRunSeq, err := getLastEventSeq(ctx, conn, run.RunID)
+							if err != nil {
+								return err
+							}
+							unknownEvent := PendingEvent{
+								Type:    EventShopUnknown,
+								Actor:   ActorHarness,
+								Summary: "session stopped after purchase_pending; outcome uncertain",
+								Data: map[string]any{
+									"origin":           OriginSupervisor,
+									"session_id":       sessionID,
+									"run_id":           run.RunID,
+									"claim_id":         job.ClaimID,
+									"status":           StatusUnknown,
+									"reason":           ReasonSessionStoppedAfterPending,
+									"purchase_pending": true,
+									"buy_sent":         true,
+									"model_invoked":    run.Decisions > 0,
+								},
+							}
+							if err := insertEvents(ctx, conn, run.RunID, run.Revision, lastRunSeq, []PendingEvent{unknownEvent}, now); err != nil {
+								return err
+							}
+							sessPending = append(sessPending, mirrorRunEvents(run.RunID, run.Revision, lastRunSeq, []PendingEvent{unknownEvent})...)
+
+						case shopJobStatusUnknown:
+							preservedUncertainty = true
+						}
+					}
+				} else if run != nil && !isRunTerminal(run.Status) {
 					cancelledPending = true
 					prevRunRev := run.Revision
 					run.Revision = prevRunRev + 1
@@ -473,6 +571,12 @@ func (s *Service) sessionControl(ctx context.Context, op string, req SessionCont
 				"previous_status":       sess.Status,
 				"status":                SessionStatusStopped,
 				"cancelled_pending_run": cancelledPending,
+			}
+			if preservedUncertainty {
+				stopData["preserved_uncertainty"] = true
+			}
+			if unresolvedClaim {
+				stopData["unresolved_claim"] = true
 			}
 			if sess.CurrentRunID != "" {
 				stopData["run_id"] = sess.CurrentRunID
