@@ -59,9 +59,16 @@ func TestCapabilitiesDiscoveryAndNoFalseClaims(t *testing.T) {
 	if !caps.OfflineOnly || !caps.Deterministic {
 		t.Fatalf("expected offline_only=true and deterministic=true, got %+v", caps)
 	}
-	wantOps := []string{"capabilities", "assign", "observe", "intervene", "review", "events"}
+	wantOps := []string{
+		"capabilities", "assign", "observe", "intervene", "review", "events",
+		"session.start", "session.list", "session.attach", "session.events",
+		"session.pause", "session.resume", "session.stop",
+	}
 	if !reflect.DeepEqual(caps.Operations, wantOps) {
 		t.Fatalf("operations = %v, want %v", caps.Operations, wantOps)
+	}
+	if caps.Sessions.Version != harness.SessionVersion {
+		t.Fatalf("sessions.version = %q, want %q", caps.Sessions.Version, harness.SessionVersion)
 	}
 	if caps.Limits.DefaultMaxDecisions != 3 {
 		t.Fatalf("default_max_decisions = %d, want 3", caps.Limits.DefaultMaxDecisions)

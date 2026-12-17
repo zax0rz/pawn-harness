@@ -3,9 +3,10 @@ package harness
 import "time"
 
 const (
-	SchemaVersion = 1
-	FixtureName   = "synthetic_shop"
-	FixtureMode   = "offline_synthetic"
+	SchemaVersion  = 1
+	SessionVersion = "sessions.v1"
+	FixtureName    = "synthetic_shop"
+	FixtureMode    = "offline_synthetic"
 
 	PolicyFixture = "fixture"
 	PolicyModel   = "model"
@@ -19,9 +20,12 @@ const (
 	MaxMaxDecisions      = 10
 	DefaultEventsLimit   = 100
 	MaxEventsPerRead     = 100
+	DefaultSessionsLimit = 50
+	MaxSessionsPerRead   = 100
 	MaxRequestIDLength   = 128
 	MaxCharacterIDLength = 64
 	MaxRunIDLength       = 128
+	MaxSessionIDLength   = 128
 	MaxObjectiveLength   = 128
 	MaxModelIDLength     = 128
 
@@ -37,6 +41,14 @@ const (
 	StatusBlocked   = "blocked"
 	StatusSucceeded = "succeeded"
 	StatusExhausted = "exhausted"
+	StatusCancelled = "cancelled"
+)
+
+const (
+	SessionStatusIdle    = "idle"
+	SessionStatusActive  = "active"
+	SessionStatusPaused  = "paused"
+	SessionStatusStopped = "stopped"
 )
 
 const (
@@ -45,6 +57,7 @@ const (
 	ReasonDuplicateBuyPrevented = "duplicate_buy_prevented"
 	ReasonBudgetExhausted       = "budget_exhausted"
 	ReasonObjectiveCompleted    = "objective_completed"
+	ReasonSessionStopped        = "session_stopped"
 	ReasonModelNonBuyAction     = "model_non_buy_action"
 	ReasonModelInvalidOutput    = "model_invalid_output"
 	ReasonModelProviderError    = "model_provider_error"
@@ -78,6 +91,13 @@ const (
 	EventRunBlocked         = "run.blocked"
 	EventRunCompleted       = "run.completed"
 	EventRunExhausted       = "run.exhausted"
+	EventRunCancelled       = "run.cancelled"
+
+	EventSessionStarted = "session.started"
+	EventSessionIdle    = "session.idle"
+	EventSessionPaused  = "session.paused"
+	EventSessionResumed = "session.resumed"
+	EventSessionStopped = "session.stopped"
 )
 
 // CapabilitiesRequest is the empty input for the capabilities operation.
@@ -106,29 +126,46 @@ type ModelCapabilities struct {
 	ConfigError      string `json:"config_error,omitempty"`
 }
 
-// CapabilitiesResult describes supported operations, offline fixture metadata, policies, and limits.
+// SessionCapabilities advertises additive local durable session support (sessions.v1).
+type SessionCapabilities struct {
+	Version            string   `json:"version"`
+	Profile            string   `json:"profile"`
+	Operations         []string `json:"operations"`
+	AllowedPolicies    []string `json:"allowed_policies"`
+	Statuses           []string `json:"statuses"`
+	DefaultListLimit   int      `json:"default_list_limit"`
+	MaxListLimit       int      `json:"max_list_limit"`
+	MaxEventsPerRead   int      `json:"max_events_per_read"`
+	MaxSessionIDLength int      `json:"max_session_id_length"`
+}
+
+// CapabilitiesResult describes supported operations, offline fixture metadata, policies, sessions, and limits.
 type CapabilitiesResult struct {
-	SchemaVersion       int               `json:"schema_version"`
-	Fixture             string            `json:"fixture"`
-	Mode                string            `json:"mode"`
-	Deterministic       bool              `json:"deterministic"`
-	OfflineOnly         bool              `json:"offline_only"`
-	DefaultPolicy       string            `json:"default_policy"`
-	SupportedPolicies   []string          `json:"supported_policies"`
-	ModelPolicy         ModelCapabilities `json:"model_policy"`
-	Operations          []string          `json:"operations"`
-	SupportedObjectives []string          `json:"supported_objectives"`
-	Limits              Limits            `json:"limits"`
+	SchemaVersion       int                 `json:"schema_version"`
+	Fixture             string              `json:"fixture"`
+	Mode                string              `json:"mode"`
+	Deterministic       bool                `json:"deterministic"`
+	OfflineOnly         bool                `json:"offline_only"`
+	DefaultPolicy       string              `json:"default_policy"`
+	SupportedPolicies   []string            `json:"supported_policies"`
+	ModelPolicy         ModelCapabilities   `json:"model_policy"`
+	Sessions            SessionCapabilities `json:"sessions"`
+	Operations          []string            `json:"operations"`
+	SupportedObjectives []string            `json:"supported_objectives"`
+	Limits              Limits              `json:"limits"`
 }
 
 // AssignRequest starts a new synthetic shop run using the default deterministic fixture
-// or the opt-in local model policy.
+// or the opt-in local model policy. Optional session_id and expected_session_revision bind
+// the run to an idle durable session (deterministic fixture policy only).
 type AssignRequest struct {
-	RequestID    string `json:"request_id" jsonschema:"Idempotency key for this assign request"`
-	CharacterID  string `json:"character_id" jsonschema:"Character identifier"`
-	Objective    string `json:"objective" jsonschema:"Objective to execute (only 'buy bread' is supported)"`
-	MaxDecisions *int   `json:"max_decisions,omitempty" jsonschema:"Maximum decision budget (defaults to 3)"`
-	Policy       string `json:"policy,omitempty" jsonschema:"Policy mode: 'fixture' (default deterministic) or 'model' (local) or 'gemini' (remote)"`
+	RequestID               string `json:"request_id" jsonschema:"Idempotency key for this assign request"`
+	CharacterID             string `json:"character_id" jsonschema:"Character identifier"`
+	Objective               string `json:"objective" jsonschema:"Objective to execute (only 'buy bread' is supported)"`
+	MaxDecisions            *int   `json:"max_decisions,omitempty" jsonschema:"Maximum decision budget (defaults to 3)"`
+	Policy                  string `json:"policy,omitempty" jsonschema:"Policy mode: 'fixture' (default deterministic) or 'model' (local) or 'gemini' (remote); session assignments require 'fixture'"`
+	SessionID               string `json:"session_id,omitempty" jsonschema:"Optional durable session identifier to bind this assignment to"`
+	ExpectedSessionRevision *int   `json:"expected_session_revision,omitempty" jsonschema:"Expected current session revision (required when session_id is set)"`
 }
 
 // ObserveRequest fetches the current persisted state of a run.
@@ -206,4 +243,78 @@ type EventsResult struct {
 	NextCursor int64        `json:"next_cursor"`
 	HasMore    bool         `json:"has_more"`
 	Events     []TraceEvent `json:"events"`
+}
+
+// SessionStartRequest creates a new local durable session for a character.
+type SessionStartRequest struct {
+	RequestID   string `json:"request_id" jsonschema:"Idempotency key for this session.start request"`
+	CharacterID string `json:"character_id" jsonschema:"Character identifier"`
+}
+
+// SessionListRequest lists persisted sessions (including stopped) with bounded cursor pagination.
+type SessionListRequest struct {
+	After *int64 `json:"after,omitempty" jsonschema:"Return sessions strictly after this list cursor (default 0)"`
+	Limit *int   `json:"limit,omitempty" jsonschema:"Maximum number of sessions to return (1-100, default 50)"`
+}
+
+// SessionAttachRequest fetches a consistent snapshot of an existing session.
+type SessionAttachRequest struct {
+	SessionID string `json:"session_id" jsonschema:"Session identifier"`
+}
+
+// SessionEventsRequest performs a durable cursor read over per-session events across runs.
+type SessionEventsRequest struct {
+	SessionID string `json:"session_id" jsonschema:"Session identifier"`
+	After     *int64 `json:"after,omitempty" jsonschema:"Return events with seq strictly greater than this cursor (0 from start)"`
+	Limit     *int   `json:"limit,omitempty" jsonschema:"Maximum number of events to return (1-100, default 100)"`
+}
+
+// SessionControlRequest mutates a session lifecycle state (session.pause, session.resume, session.stop).
+type SessionControlRequest struct {
+	SessionID        string `json:"session_id" jsonschema:"Session identifier"`
+	RequestID        string `json:"request_id" jsonschema:"Idempotency key for this session control request"`
+	ExpectedRevision *int   `json:"expected_revision" jsonschema:"Expected current session revision for optimistic concurrency"`
+}
+
+// SessionSnapshot is the canonical persisted state snapshot of a local durable session.
+type SessionSnapshot struct {
+	SessionID   string    `json:"session_id"`
+	CharacterID string    `json:"character_id"`
+	Status      string    `json:"status"`
+	Revision    int       `json:"revision"`
+	Cursor      int64     `json:"cursor"`
+	RunID       string    `json:"run_id,omitempty"`
+	Run         *RunState `json:"run,omitempty"`
+}
+
+// SessionListResult returns a paginated list of persisted session snapshots (including stopped).
+type SessionListResult struct {
+	After      int64             `json:"after"`
+	NextCursor int64             `json:"next_cursor"`
+	HasMore    bool              `json:"has_more"`
+	Sessions   []SessionSnapshot `json:"sessions"`
+}
+
+// SessionEvent is an immutable, ordered audit event recorded in a session's cross-run log.
+type SessionEvent struct {
+	Seq             int64          `json:"seq"`
+	SessionID       string         `json:"session_id"`
+	SessionRevision int            `json:"session_revision"`
+	RunID           string         `json:"run_id,omitempty"`
+	RunSeq          *int64         `json:"run_seq,omitempty"`
+	RunRevision     *int           `json:"run_revision,omitempty"`
+	Type            string         `json:"type"`
+	Actor           string         `json:"actor"`
+	Summary         string         `json:"summary"`
+	Data            map[string]any `json:"data"`
+	CreatedAt       string         `json:"created_at"`
+}
+
+// SessionEventsResult returns a cursor-bounded slice of strictly ascending per-session events.
+type SessionEventsResult struct {
+	SessionID  string         `json:"session_id"`
+	After      int64          `json:"after"`
+	NextCursor int64          `json:"next_cursor"`
+	HasMore    bool           `json:"has_more"`
+	Events     []SessionEvent `json:"events"`
 }

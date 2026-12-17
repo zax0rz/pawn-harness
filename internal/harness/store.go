@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	dbSchemaVersion  = 2
+	dbSchemaVersion  = 3
 	sqliteBusyCode   = 5
 	sqliteLockedCode = 6
 	busyRetryBudget  = 5 * time.Second
@@ -66,6 +66,39 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 	request_hash TEXT NOT NULL,
 	response_json TEXT NOT NULL,
 	created_at TEXT NOT NULL
+);
+`
+
+const schemaV3SessionsSQL = `
+CREATE TABLE IF NOT EXISTS sessions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	session_id TEXT NOT NULL UNIQUE,
+	character_id TEXT NOT NULL,
+	status TEXT NOT NULL CHECK (status IN ('idle', 'active', 'paused', 'stopped')),
+	revision INTEGER NOT NULL CHECK (revision >= 1),
+	current_run_id TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_open_character
+	ON sessions(character_id)
+	WHERE status != 'stopped';
+
+CREATE TABLE IF NOT EXISTS session_events (
+	session_id TEXT NOT NULL,
+	seq INTEGER NOT NULL CHECK (seq >= 1),
+	session_revision INTEGER NOT NULL CHECK (session_revision >= 1),
+	run_id TEXT NOT NULL DEFAULT '',
+	run_seq INTEGER,
+	run_revision INTEGER,
+	type TEXT NOT NULL,
+	actor TEXT NOT NULL,
+	summary TEXT NOT NULL,
+	data_json TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (session_id, seq),
+	FOREIGN KEY (session_id) REFERENCES sessions(session_id)
 );
 `
 
@@ -173,6 +206,9 @@ func (s *Store) init(ctx context.Context) error {
 			return err
 		}
 		if err := migrateRunsPolicyColumns(ctx, conn); err != nil {
+			return err
+		}
+		if err := migrateSessionSchema(ctx, conn); err != nil {
 			return err
 		}
 		if _, err := conn.ExecContext(
@@ -372,10 +408,33 @@ func migrateRunsPolicyColumns(ctx context.Context, conn *sql.Conn) error {
 			return err
 		}
 	}
+	if !cols["session_id"] {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN session_id TEXT NOT NULL DEFAULT '';`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateSessionSchema(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, schemaV3SessionsSQL); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_one_nonterminal_per_session
+			ON runs(session_id)
+			WHERE session_id != '' AND status NOT IN ('succeeded', 'exhausted', 'cancelled');
+	`); err != nil {
+		return err
+	}
 	return nil
 }
 
 func insertRun(ctx context.Context, conn *sql.Conn, run RunState, now string) error {
+	return insertRunWithSession(ctx, conn, run, "", now)
+}
+
+func insertRunWithSession(ctx context.Context, conn *sql.Conn, run RunState, sessionID, now string) error {
 	goldKnown := 0
 	var gold any
 	if run.State.GoldKnown && run.State.Gold != nil {
@@ -389,11 +448,11 @@ func insertRun(ctx context.Context, conn *sql.Conn, run RunState, now string) er
 	_, err := conn.ExecContext(
 		ctx,
 		`INSERT INTO runs(
-			run_id, revision, status, character_id, objective, fixture, policy, model_id,
+			run_id, revision, status, character_id, objective, fixture, policy, model_id, session_id,
 			decisions, max_decisions, commands, reason,
 			gold_known, gold, bread, bread_price, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		run.RunID, run.Revision, run.Status, run.CharacterID, run.Objective, run.Fixture, policy, run.ModelID,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.RunID, run.Revision, run.Status, run.CharacterID, run.Objective, run.Fixture, policy, run.ModelID, sessionID,
 		run.Decisions, run.MaxDecisions, run.Commands, run.Reason,
 		goldKnown, gold, run.State.Bread, run.State.BreadPrice, now, now,
 	)
@@ -431,26 +490,32 @@ func updateRun(ctx context.Context, conn *sql.Conn, run RunState, expectedPrevRe
 }
 
 func getRun(ctx context.Context, conn *sql.Conn, runID string) (*RunState, error) {
+	run, _, err := getRunWithSession(ctx, conn, runID)
+	return run, err
+}
+
+func getRunWithSession(ctx context.Context, conn *sql.Conn, runID string) (*RunState, string, error) {
 	var run RunState
+	var sessionID string
 	var goldKnown int
 	var gold sql.NullInt64
 	err := conn.QueryRowContext(
 		ctx,
-		`SELECT run_id, revision, status, character_id, objective, fixture, policy, model_id,
+		`SELECT run_id, revision, status, character_id, objective, fixture, policy, model_id, session_id,
 		        decisions, max_decisions, commands, reason,
 		        gold_known, gold, bread, bread_price
 		 FROM runs WHERE run_id = ?`,
 		runID,
 	).Scan(
-		&run.RunID, &run.Revision, &run.Status, &run.CharacterID, &run.Objective, &run.Fixture, &run.Policy, &run.ModelID,
+		&run.RunID, &run.Revision, &run.Status, &run.CharacterID, &run.Objective, &run.Fixture, &run.Policy, &run.ModelID, &sessionID,
 		&run.Decisions, &run.MaxDecisions, &run.Commands, &run.Reason,
 		&goldKnown, &gold, &run.State.Bread, &run.State.BreadPrice,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if run.Policy == "" {
 		run.Policy = PolicyFixture
@@ -460,7 +525,7 @@ func getRun(ctx context.Context, conn *sql.Conn, runID string) (*RunState, error
 		v := int(gold.Int64)
 		run.State.Gold = &v
 	}
-	return &run, nil
+	return &run, sessionID, nil
 }
 
 func getLastEventSeq(ctx context.Context, conn *sql.Conn, runID string) (int64, error) {
@@ -538,4 +603,254 @@ func queryEvents(ctx context.Context, conn *sql.Conn, runID string, after int64,
 		return nil, err
 	}
 	return events, nil
+}
+
+type sessionRecord struct {
+	ID           int64
+	SessionID    string
+	CharacterID  string
+	Status       string
+	Revision     int
+	CurrentRunID string
+	CreatedAt    string
+	UpdatedAt    string
+}
+
+type pendingSessionEvent struct {
+	RunID       string
+	RunSeq      *int64
+	RunRevision *int
+	Type        string
+	Actor       string
+	Summary     string
+	Data        map[string]any
+}
+
+func hasOpenSessionForCharacter(ctx context.Context, conn *sql.Conn, characterID string) (bool, error) {
+	var count int
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1) FROM sessions WHERE character_id = ? AND status != ?`,
+		characterID, SessionStatusStopped,
+	).Scan(&count)
+	return count > 0, err
+}
+
+func hasNonterminalRunForSession(ctx context.Context, conn *sql.Conn, sessionID string) (bool, error) {
+	var count int
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1) FROM runs WHERE session_id = ? AND status NOT IN (?, ?, ?)`,
+		sessionID, StatusSucceeded, StatusExhausted, StatusCancelled,
+	).Scan(&count)
+	return count > 0, err
+}
+
+func insertSession(ctx context.Context, conn *sql.Conn, rec sessionRecord) error {
+	_, err := conn.ExecContext(
+		ctx,
+		`INSERT INTO sessions(session_id, character_id, status, revision, current_run_id, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		rec.SessionID, rec.CharacterID, rec.Status, rec.Revision, rec.CurrentRunID, rec.CreatedAt, rec.UpdatedAt,
+	)
+	return err
+}
+
+func updateSession(ctx context.Context, conn *sql.Conn, sessionID, status string, revision int, currentRunID string, expectedPrevRevision int, now string) error {
+	res, err := conn.ExecContext(
+		ctx,
+		`UPDATE sessions SET status = ?, revision = ?, current_run_id = ?, updated_at = ?
+		 WHERE session_id = ? AND revision = ?`,
+		status, revision, currentRunID, now, sessionID, expectedPrevRevision,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ConflictError("stale expected_revision")
+	}
+	return nil
+}
+
+func getSession(ctx context.Context, conn *sql.Conn, sessionID string) (*sessionRecord, error) {
+	var rec sessionRecord
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT id, session_id, character_id, status, revision, current_run_id, created_at, updated_at
+		 FROM sessions WHERE session_id = ?`,
+		sessionID,
+	).Scan(
+		&rec.ID, &rec.SessionID, &rec.CharacterID, &rec.Status, &rec.Revision,
+		&rec.CurrentRunID, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func listSessions(ctx context.Context, conn *sql.Conn, after int64, limit int) ([]sessionRecord, error) {
+	rows, err := conn.QueryContext(
+		ctx,
+		`SELECT id, session_id, character_id, status, revision, current_run_id, created_at, updated_at
+		 FROM sessions WHERE id > ? ORDER BY id ASC LIMIT ?`,
+		after, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	recs := make([]sessionRecord, 0)
+	for rows.Next() {
+		var rec sessionRecord
+		if err := rows.Scan(
+			&rec.ID, &rec.SessionID, &rec.CharacterID, &rec.Status, &rec.Revision,
+			&rec.CurrentRunID, &rec.CreatedAt, &rec.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		recs = append(recs, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return recs, nil
+}
+
+func getLastSessionEventSeq(ctx context.Context, conn *sql.Conn, sessionID string) (int64, error) {
+	var seq int64
+	err := conn.QueryRowContext(
+		ctx,
+		`SELECT COALESCE(MAX(seq), 0) FROM session_events WHERE session_id = ?`,
+		sessionID,
+	).Scan(&seq)
+	return seq, err
+}
+
+func insertSessionEvents(ctx context.Context, conn *sql.Conn, sessionID string, sessionRevision int, startSeq int64, pending []pendingSessionEvent, now string) (int64, error) {
+	lastSeq := startSeq
+	for i, pe := range pending {
+		seq := startSeq + int64(i) + 1
+		data := pe.Data
+		if data == nil {
+			data = map[string]any{}
+		}
+		dataBytes, err := json.Marshal(data)
+		if err != nil {
+			return 0, err
+		}
+		var runSeq any
+		if pe.RunSeq != nil {
+			runSeq = *pe.RunSeq
+		}
+		var runRev any
+		if pe.RunRevision != nil {
+			runRev = *pe.RunRevision
+		}
+		if _, err := conn.ExecContext(
+			ctx,
+			`INSERT INTO session_events(
+				session_id, seq, session_revision, run_id, run_seq, run_revision,
+				type, actor, summary, data_json, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sessionID, seq, sessionRevision, pe.RunID, runSeq, runRev,
+			pe.Type, pe.Actor, pe.Summary, string(dataBytes), now,
+		); err != nil {
+			return 0, err
+		}
+		lastSeq = seq
+	}
+	return lastSeq, nil
+}
+
+func querySessionEvents(ctx context.Context, conn *sql.Conn, sessionID string, after int64, limit int) ([]SessionEvent, error) {
+	var rows *sql.Rows
+	var err error
+	if limit > 0 {
+		rows, err = conn.QueryContext(
+			ctx,
+			`SELECT seq, session_id, session_revision, run_id, run_seq, run_revision,
+			        type, actor, summary, data_json, created_at
+			 FROM session_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+			sessionID, after, limit,
+		)
+	} else {
+		rows, err = conn.QueryContext(
+			ctx,
+			`SELECT seq, session_id, session_revision, run_id, run_seq, run_revision,
+			        type, actor, summary, data_json, created_at
+			 FROM session_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC`,
+			sessionID, after,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	events := make([]SessionEvent, 0)
+	for rows.Next() {
+		var ev SessionEvent
+		var runSeq sql.NullInt64
+		var runRev sql.NullInt64
+		var dataJSON string
+		if err := rows.Scan(
+			&ev.Seq, &ev.SessionID, &ev.SessionRevision, &ev.RunID, &runSeq, &runRev,
+			&ev.Type, &ev.Actor, &ev.Summary, &dataJSON, &ev.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if runSeq.Valid {
+			v := runSeq.Int64
+			ev.RunSeq = &v
+		}
+		if runRev.Valid {
+			v := int(runRev.Int64)
+			ev.RunRevision = &v
+		}
+		ev.Data = map[string]any{}
+		if dataJSON != "" {
+			if err := json.Unmarshal([]byte(dataJSON), &ev.Data); err != nil {
+				return nil, err
+			}
+		}
+		events = append(events, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func buildSessionSnapshot(ctx context.Context, conn *sql.Conn, rec sessionRecord) (SessionSnapshot, error) {
+	cursor, err := getLastSessionEventSeq(ctx, conn, rec.SessionID)
+	if err != nil {
+		return SessionSnapshot{}, err
+	}
+	snap := SessionSnapshot{
+		SessionID:   rec.SessionID,
+		CharacterID: rec.CharacterID,
+		Status:      rec.Status,
+		Revision:    rec.Revision,
+		Cursor:      cursor,
+	}
+	if rec.CurrentRunID != "" {
+		run, err := getRun(ctx, conn, rec.CurrentRunID)
+		if err != nil {
+			return SessionSnapshot{}, err
+		}
+		if run != nil {
+			snap.RunID = run.RunID
+			snap.Run = run
+		}
+	}
+	return snap, nil
 }

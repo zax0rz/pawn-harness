@@ -59,6 +59,41 @@ func Run(ctx context.Context, svc *harness.Service, args []string, stdin io.Read
 		if err = decodeStrict(raw, &req); err == nil {
 			result, err = svc.Events(ctx, req)
 		}
+	case "session.start":
+		var req harness.SessionStartRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.SessionStart(ctx, req)
+		}
+	case "session.list":
+		var req harness.SessionListRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.SessionList(ctx, req)
+		}
+	case "session.attach":
+		var req harness.SessionAttachRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.SessionAttach(ctx, req)
+		}
+	case "session.events":
+		var req harness.SessionEventsRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.SessionEvents(ctx, req)
+		}
+	case "session.pause":
+		var req harness.SessionControlRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.SessionPause(ctx, req)
+		}
+	case "session.resume":
+		var req harness.SessionControlRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.SessionResume(ctx, req)
+		}
+	case "session.stop":
+		var req harness.SessionControlRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.SessionStop(ctx, req)
+		}
 	default:
 		err = harness.InvalidError("unknown operation")
 	}
