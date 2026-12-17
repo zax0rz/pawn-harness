@@ -72,6 +72,21 @@ When `PAWN_DP_WORKER=1` is set and any required Dark Pawns or local model variab
    - **`shop.blocked`**: Recorded for definitive no-spend outcomes before `purchase_pending` (e.g., `character_mismatch`, `insufficient_gold`, `duplicate_buy_prevented`, `model_non_buy_action`, `model_invalid_output`, `session_paused`, `session_stopped`, `connect_failed`). Returns an active or paused session to `idle` (keeps `stopped` as `stopped`).
    - **`shop.unknown`**: Recorded for any uncertain outcome after `purchase_pending` or `buy bread` (e.g., `buy_outcome_unknown`, `receipt_unconfirmed`, `missing_receipt_text`, manual stop or cancellation after reservation). Never fabricates a receipt (`state.bread: 0`), does **not** return the session to `idle`, and blocks all new `session.shop` attempts in the database.
 
+## Decision Accounting (`decisions` vs. `commands`)
+
+For `session.shop` runs (`max_decisions: 1`), `run.decisions` counts **dispatched model decision invocations**, not read-only game probes (`look`, `list`, `inventory`, `score`), not configured `model_id` strings, and not inferred purchase/run status:
+
+- **Explicit invocation evidence only**: The model invoker sets explicit invocation evidence (`model_invoked: true`) only once the context is live and a model request is actually dispatched to the provider. The harness persists `model_invoked` in sanitized `shop.purchase_pending`, `shop.succeeded`, `shop.blocked`, and `shop.unknown` event data and sets `run.decisions = 1` if and only if explicit invocation evidence is present (`0` otherwise).
+- **`decisions: 0` (no model call dispatched)**:
+  - Queued (`shop.queued`), claimed (`shop.claimed`), or pre-claim `session.stop` (`cancelled`).
+  - Pre-login `character_mismatch`, pre-connect cancellation, or `connect_failed`.
+  - Any read-only pre-model probe block or error during initial `look` or `list` (for example `shop_item_not_found`, `shop_list_ambiguous`, `shop_list_malformed`, `incomplete_gmcp_state`, `stale_gmcp_state`, `unknown_gold`, `duplicate_buy_prevented`, `room_changed`, `disconnected`, `protocol_error`, `gmcp_disabled`, `missing_prompt`, `non_increasing_seq`, `model_config_unavailable`, or `context_cancelled` before model dispatch).
+- **`decisions: 1` (one model request dispatched)**:
+  - Any provider error or model output failure after dispatch (`model_provider_error` including `provider_http_error`, `provider_timeout`, `provider_unreachable`, `provider_redirect_rejected`, `provider_invalid_response`, `provider_too_large`, `provider_model_mismatch`, `provider_incomplete_response`; `model_invalid_output`; `model_non_buy_action`).
+  - Mid-flight `context_cancelled` after model dispatch began, or cancellation/pause/stop fencing after model inference (e.g., `insufficient_gold`, post-inference revalidation `incomplete_gmcp_state`/`room_changed`/`stale_gmcp_state`, `session_paused`, `session_stopped`, `context_cancelled` at `beforeBuy`).
+  - Pre-spend reservation (`shop.purchase_pending`) commits explicit pre-buy invocation evidence atomically, so `decisions: 1` is durably preserved across `shop.succeeded`, `shop.unknown`, post-reservation `session.stop` (`session_stopped_after_purchase_pending`), and worker `SIGKILL` after `purchase_pending`.
+- **`commands` remains purchase-spend accounting**: `run.commands` stays `0` for all no-spend outcomes and `1` only when `buy bread` was sent (`shop.succeeded`, or `shop.unknown` with `buy_sent: true`). Read-only probes (`look`, `list`, `inventory`, `score`) remain listed in sanitized event `data.commands` without inflating `run.decisions` or `run.commands`.
+
 ## Reproducible Local Steps
 
 ### 1. Run the Hermetic Verification Suite (No Servers or Credentials Needed)
@@ -148,7 +163,17 @@ printf '{"run_id":"%s"}\n' "$RUN_ID" | bin/pawn review --json
 ## Explicit Limitations
 
 - **Not distributed exactly-once**: SQLite transactions provide at-most-once execution attempts within a single private database, **not** distributed atomicity with the game server. A crash, disconnect, or manual stop after `shop.purchase_pending` leaves the true game-server spend state unknown.
+- **Unavoidable decision-accounting unknowns**:
+  - **Worker crash between `shop.claimed` and `shop.purchase_pending`/finalization**: Because no SQLite transaction is held across child-process, game, or model I/O, an abrupt worker crash (`SIGKILL`, power loss) while `shop_jobs.status == "claimed"` leaves `run.decisions: 0` in SQLite (and `session_stopped_in_flight` if manually stopped). Whether a model request was dispatched before the crash cannot be determined from SQLite alone (whereas a live worker racing with `session.stop` while `claimed` finalizes `shop.blocked` with exact invocation evidence at the `beforeBuy` fence).
+  - **In-flight model cancellation or transport failure**: Once the local model client checks that the context is live and starts dispatching the HTTP request, it records `model_invoked: true` (`decisions: 1`). On a concurrent cancellation racing with TCP dial/write, `provider_unreachable`, or `provider_timeout`, the harness cannot prove whether the model endpoint accepted or completed inference; counting the dispatched attempt as `decisions: 1` matches `model.attempt` semantics across the harness.
+  - **No inference without explicit evidence**: The service never infers `decisions: 1` from `commands`, `model_id`, `buy_sent`, `purchase_pending`, or `status: "succeeded"`. Custom/injected adapters must supply explicit invocation evidence (`ModelInvoked` / `PreBuyDecisionEvidence`) for `run.decisions` to increment.
 - **No fabricated receipts or automatic recovery**: After a crash in `claimed`/`purchase_pending` or any `shop.unknown` event, `pawn-worker` never retries automatically and `session.shop` refuses new automatic spending. Inspect the actual character in-game before authorizing a fresh database/session.
 - **Single operator, character, and loopback endpoint per DB**: There is no multi-tenant isolation, authentication, or database encryption. Another controller or process using a different database or `PAWN_DP_RUN` journal is not coordinated by this SQLite file.
 - **One bounded shop task only**: `session.shop` only executes the fixed `buy bread` sequence in `internal/darkpawns`. It does not navigate to a shop, earn gold, handle general play, or accept caller-supplied commands.
 - **Bounded polling**: Continuous mode polls SQLite with 25ms–200ms backoff rather than OS-level push IPC.
+
+### Reconnecting a disposable character
+
+Check the character's actual location before the handoff. A refused `quit` followed by a dropped connection leaves the character in the world. A reconnect takes over that character in place. Changing the saved login room alone will not move it. An accepted safe quit can replace the saved room, and forcing a logout outside a safe room can cost the character its equipment.
+
+With Dark Pawns build `5f7ac826`, a fresh login with empty inventory can return an MCP inventory marked known and fresh with no `value`. The server sent an empty list in a local probe, but the client omitted the empty slice when encoding JSON. The worker requires an explicit list before spending. It blocks with `incomplete_gmcp_state` if the value is missing. Keep missing inventory distinct from an explicit `[]` when diagnosing blocked jobs.

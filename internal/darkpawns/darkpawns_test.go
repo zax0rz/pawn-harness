@@ -1354,3 +1354,213 @@ func TestCloseBoundedKillOnUnresponsiveChild(t *testing.T) {
 	}
 	waitProcessGone(t, rec.PID, 2*time.Second)
 }
+
+func TestShopModelInvokedEvidenceMatchesFakeModelRequests(t *testing.T) {
+	t.Run("pre_model_blocks_have_zero_model_calls_and_model_invoked_false", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			handlers   []func(context.Context, string, map[string]any) (*mcp.CallToolResult, error)
+			unsetModel bool
+			wantReason string
+			wantCmds   []string
+		}{
+			{
+				name: "shop_item_not_found",
+				handlers: []func(context.Context, string, map[string]any) (*mcp.CallToolResult, error){
+					replyResult(makePayload(1, "Welcome", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+					replyResult(makePayload(2, "Bakery", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+					replyResult(makePayload(3, "  1)  Unlimited   A skin of water   5\n", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+				},
+				wantReason: ReasonShopItemNotFound,
+				wantCmds:   []string{"look", "list"},
+			},
+			{
+				name: "incomplete_gmcp_state_initial_look",
+				handlers: []func(context.Context, string, map[string]any) (*mcp.CallToolResult, error){
+					replyResult(makePayload(1, "Welcome", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+					replyResult(makePayload(2, "Bakery", true, true, true, intPtr(28), true, nil, false, 0, true, true), nil),
+				},
+				wantReason: ReasonIncompleteGMCPState,
+				wantCmds:   []string{"look"},
+			},
+			{
+				name: "model_config_unavailable",
+				handlers: []func(context.Context, string, map[string]any) (*mcp.CallToolResult, error){
+					replyResult(makePayload(1, "Welcome", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+					replyResult(makePayload(2, "Bakery", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+					replyResult(makePayload(3, sampleShopList, true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+				},
+				unsetModel: true,
+				wantReason: ReasonModelConfigMissing,
+				wantCmds:   []string{"look", "list"},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				modelCalls := startFakeModelServer(t, "dp-inv-test", func(string) (int, string, string) {
+					return http.StatusOK, "buy_bread", "stop"
+				})
+				if tc.unsetModel {
+					t.Setenv(harness.EnvModelURL, "")
+					t.Setenv(harness.EnvModelID, "")
+				}
+
+				caller := &stubCaller{handlers: tc.handlers}
+				sess, err := connectWithCaller(context.Background(), caller)
+				if err != nil {
+					t.Fatalf("connectWithCaller: %v", err)
+				}
+				res, _ := sess.Shop(context.Background())
+				if res.Status != StatusBlocked || res.Reason != tc.wantReason || res.ModelInvoked || res.BuySent {
+					t.Fatalf("case %s: got res=%+v, want blocked/%s ModelInvoked=false", tc.name, res, tc.wantReason)
+				}
+				if modelCalls.Load() != 0 {
+					t.Fatalf("case %s: expected 0 model calls, got %d", tc.name, modelCalls.Load())
+				}
+				if !reflect.DeepEqual(res.Commands, tc.wantCmds) {
+					t.Fatalf("case %s: commands=%v, want %v", tc.name, res.Commands, tc.wantCmds)
+				}
+				if sess.preBuyDecisionEvidence().ModelInvoked {
+					t.Fatalf("case %s: expected preBuyDecisionEvidence.ModelInvoked=false", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("cancel_right_before_model_dispatch_records_zero_model_calls_and_false", func(t *testing.T) {
+		modelCalls := startFakeModelServer(t, "dp-pre-cancel", func(string) (int, string, string) {
+			return http.StatusOK, "buy_bread", "stop"
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		caller := &stubCaller{
+			handlers: []func(context.Context, string, map[string]any) (*mcp.CallToolResult, error){
+				replyResult(makePayload(1, "Welcome", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+				replyResult(makePayload(2, "Bakery", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+				func(context.Context, string, map[string]any) (*mcp.CallToolResult, error) {
+					// Cancel immediately as list finishes, before invokeModel runs.
+					cancel()
+					return makePayload(3, sampleShopList, true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil
+				},
+			},
+		}
+		sess, err := connectWithCaller(context.Background(), caller)
+		if err != nil {
+			t.Fatalf("connectWithCaller: %v", err)
+		}
+		res, err := sess.Shop(ctx)
+		if err == nil || res.Status != StatusBlocked || res.Reason != ReasonContextCancelled || res.ModelInvoked || res.ModelID != "" {
+			t.Fatalf("expected pre-model cancel with ModelInvoked=false and empty ModelID, got res=%+v err=%v", res, err)
+		}
+		if modelCalls.Load() != 0 {
+			t.Fatalf("expected 0 model calls, got %d", modelCalls.Load())
+		}
+	})
+
+	t.Run("cancel_mid_flight_during_model_records_one_model_call_and_true", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var modelCalls atomic.Int32
+		release := make(chan struct{})
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			modelCalls.Add(1)
+			cancel()
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		t.Cleanup(ts.Close)
+		t.Cleanup(func() { close(release) })
+		t.Setenv(harness.EnvModelURL, ts.URL+"/v1/chat/completions")
+		t.Setenv(harness.EnvModelID, "dp-mid-cancel")
+
+		caller := &stubCaller{
+			handlers: []func(context.Context, string, map[string]any) (*mcp.CallToolResult, error){
+				replyResult(makePayload(1, "Welcome", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+				replyResult(makePayload(2, "Bakery", true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+				replyResult(makePayload(3, sampleShopList, true, true, true, intPtr(28), true, intPtr(8036), true, 0, true, true), nil),
+			},
+		}
+		sess, err := connectWithCaller(context.Background(), caller)
+		if err != nil {
+			t.Fatalf("connectWithCaller: %v", err)
+		}
+		res, err := sess.Shop(ctx)
+		if err == nil || res.Status != StatusBlocked || res.Reason != ReasonContextCancelled || !res.ModelInvoked {
+			t.Fatalf("expected mid-flight cancel with ModelInvoked=true, got res=%+v err=%v", res, err)
+		}
+		if modelCalls.Load() != 1 {
+			t.Fatalf("expected 1 model call, got %d", modelCalls.Load())
+		}
+	})
+
+	t.Run("post_model_outcomes_and_pre_buy_evidence_record_model_invoked_true", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			gold        int
+			httpStatus  int
+			modelReply  string
+			revalRoom   *int
+			wantStatus  string
+			wantReason  string
+			wantBuySent bool
+		}{
+			{"provider_http_500", 28, http.StatusInternalServerError, "", intPtr(8036), StatusBlocked, ReasonModelProviderError, false},
+			{"invalid_output", 28, http.StatusOK, "buy sword", intPtr(8036), StatusBlocked, ReasonModelInvalidOutput, false},
+			{"non_buy", 28, http.StatusOK, "wait", intPtr(8036), StatusBlocked, ReasonModelNonBuyAction, false},
+			{"insufficient_gold", 1, http.StatusOK, "buy_bread", intPtr(8036), StatusBlocked, ReasonInsufficientGold, false},
+			{"reval_incomplete_gmcp", 28, http.StatusOK, "buy_bread", nil, StatusBlocked, ReasonIncompleteGMCPState, false},
+			{"verified_success", 28, http.StatusOK, "buy_bread", intPtr(8036), StatusSucceeded, ReasonObjectiveCompleted, true},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				modelCalls := startFakeModelServer(t, "dp-post-"+tc.name, func(string) (int, string, string) {
+					return tc.httpStatus, tc.modelReply, "stop"
+				})
+				handlers := []func(context.Context, string, map[string]any) (*mcp.CallToolResult, error){
+					replyResult(makePayload(1, "Welcome", true, true, true, intPtr(tc.gold), true, intPtr(8036), true, 0, true, true), nil),
+					replyResult(makePayload(2, "Bakery", true, true, true, intPtr(tc.gold), true, intPtr(8036), true, 0, true, true), nil),
+					replyResult(makePayload(3, sampleShopList, true, true, true, intPtr(tc.gold), true, intPtr(8036), true, 0, true, true), nil),
+				}
+				if tc.name == "reval_incomplete_gmcp" || tc.name == "verified_success" {
+					handlers = append(handlers,
+						replyResult(makePayload(4, "Bakery", true, true, true, intPtr(tc.gold), true, tc.revalRoom, tc.revalRoom != nil, 0, true, true), nil),
+					)
+				}
+				if tc.name == "verified_success" {
+					handlers = append(handlers,
+						replyResult(makePayload(5, "You now have a loaf of bread.", true, true, true, intPtr(tc.gold), false, intPtr(8036), true, 0, true, false), nil),
+						replyResult(makePayload(6, "a loaf of bread", true, true, true, intPtr(tc.gold), false, intPtr(8036), true, 1, true, true), nil),
+						replyResult(makePayload(7, "Gold: 25", true, true, true, intPtr(tc.gold-3), true, intPtr(8036), true, 1, true, false), nil),
+					)
+				}
+
+				caller := &stubCaller{handlers: handlers}
+				sess, err := connectWithCaller(context.Background(), caller)
+				if err != nil {
+					t.Fatalf("connectWithCaller: %v", err)
+				}
+				ws := &workerSession{sess: sess}
+				var sawPreBuyEv harness.DarkPawnsShopDecisionEvidence
+				ws.SetBeforeBuy(func() error {
+					sawPreBuyEv = ws.PreBuyDecisionEvidence()
+					return nil
+				})
+				res, err := ws.Shop(context.Background())
+				if err != nil {
+					t.Fatalf("case %s: Shop error: %v", tc.name, err)
+				}
+				if modelCalls.Load() != 1 {
+					t.Fatalf("case %s: expected 1 model call, got %d", tc.name, modelCalls.Load())
+				}
+				if res.Status != tc.wantStatus || res.Reason != tc.wantReason || !res.ModelInvoked || res.BuySent != tc.wantBuySent {
+					t.Fatalf("case %s: unexpected res=%+v", tc.name, res)
+				}
+				if tc.wantBuySent && (!sawPreBuyEv.ModelInvoked || sawPreBuyEv.ModelID != "dp-post-"+tc.name || sawPreBuyEv.ParsedKey != harness.ActionBuyBread) {
+					t.Fatalf("case %s: unexpected PreBuyDecisionEvidence=%+v", tc.name, sawPreBuyEv)
+				}
+			})
+		}
+	})
+}

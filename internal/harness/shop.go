@@ -37,11 +37,28 @@ type DarkPawnsShopResult struct {
 	RoomAfter        int
 	RoomAfterKnown   bool
 	BuySent          bool
-	ModelID          string
-	ParsedKey        string
-	PromptDigest     string
-	ModelError       string
-	Commands         []string
+	// ModelInvoked is explicit evidence that a model decision request was dispatched.
+	// Decision accounting uses this field rather than command count, model ID, or status.
+	ModelInvoked bool
+	ModelID      string
+	ParsedKey    string
+	PromptDigest string
+	ModelError   string
+	Commands     []string
+}
+
+// DarkPawnsShopDecisionEvidence carries explicit, sanitized model invocation evidence
+// observed before the pre-spend fence commits purchase_pending. Raw model output is
+// intentionally excluded.
+type DarkPawnsShopDecisionEvidence struct {
+	ModelInvoked bool
+	ModelID      string
+	PromptDigest string
+	ParsedKey    string
+}
+
+type darkPawnsPreBuyEvidenceProvider interface {
+	PreBuyDecisionEvidence() DarkPawnsShopDecisionEvidence
 }
 
 // DarkPawnsSession abstracts a connected local Dark Pawns MCP player session.
@@ -522,10 +539,20 @@ func (s *Service) processNextShopJob(ctx context.Context, store *Store, adapter 
 				return err
 			}
 
+			var preBuyEv DarkPawnsShopDecisionEvidence
+			if evProvider, ok := dpSess.(darkPawnsPreBuyEvidenceProvider); ok {
+				preBuyEv = evProvider.PreBuyDecisionEvidence()
+			}
 			prevRunRev := run.Revision
 			run.Revision = prevRunRev + 1
 			run.Status = StatusPurchasePending
 			run.Reason = ReasonPurchasePending
+			if preBuyEv.ModelInvoked {
+				run.Decisions = 1
+			}
+			if modelID := sanitizeModelID(preBuyEv.ModelID); modelID != "" {
+				run.ModelID = modelID
+			}
 			if err := updateShopRun(txCtx, conn, *run, prevRunRev, now); err != nil {
 				return err
 			}
@@ -534,16 +561,27 @@ func (s *Service) processNextShopJob(ctx context.Context, store *Store, adapter 
 			if err != nil {
 				return err
 			}
+			pendingData := map[string]any{
+				"origin":        OriginWorker,
+				"session_id":    claimedJob.SessionID,
+				"run_id":        claimedJob.RunID,
+				"claim_id":      claimID,
+				"model_invoked": preBuyEv.ModelInvoked,
+			}
+			if modelID := sanitizeModelID(preBuyEv.ModelID); modelID != "" {
+				pendingData["model_id"] = modelID
+			}
+			if key := sanitizeParsedKey(preBuyEv.ParsedKey); key != "" {
+				pendingData["parsed_key"] = key
+			}
+			if digest := sanitizePromptDigest(preBuyEv.PromptDigest); digest != "" {
+				pendingData["prompt_digest"] = digest
+			}
 			pendingEvent := PendingEvent{
 				Type:    EventShopPurchasePending,
 				Actor:   ActorWorker,
 				Summary: "fenced active session and recorded purchase_pending before buy",
-				Data: map[string]any{
-					"origin":     OriginWorker,
-					"session_id": claimedJob.SessionID,
-					"run_id":     claimedJob.RunID,
-					"claim_id":   claimID,
-				},
+				Data:    pendingData,
 			}
 			if err := insertEvents(txCtx, conn, run.RunID, run.Revision, lastRunSeq, []PendingEvent{pendingEvent}, now); err != nil {
 				return err
@@ -658,11 +696,9 @@ func (s *Service) finalizeShopBlocked(store *Store, runID, sessionID, claimID st
 		run.Status = StatusBlocked
 		run.Reason = reason
 		run.Commands = 0
+		run.Decisions = shopDecisionCount(res.ModelInvoked)
 		if modelID := sanitizeModelID(res.ModelID); modelID != "" {
 			run.ModelID = modelID
-			run.Decisions = 1
-		} else if len(res.Commands) > 0 {
-			run.Decisions = 1
 		}
 		if res.PriceKnown && res.Price >= 0 {
 			run.State.BreadPrice = res.Price
@@ -762,10 +798,11 @@ func (s *Service) finalizeShopSucceeded(store *Store, runID, sessionID, claimID 
 
 		prevRunRev := run.Revision
 		goldAfter := res.GoldAfter
+		modelInvoked := res.ModelInvoked || run.Decisions > 0
 		run.Revision = prevRunRev + 1
 		run.Status = StatusSucceeded
 		run.Reason = ReasonObjectiveCompleted
-		run.Decisions = 1
+		run.Decisions = shopDecisionCount(modelInvoked)
 		run.Commands = 1
 		if modelID := sanitizeModelID(res.ModelID); modelID != "" {
 			run.ModelID = modelID
@@ -780,7 +817,9 @@ func (s *Service) finalizeShopSucceeded(store *Store, runID, sessionID, claimID 
 			return err
 		}
 
-		evData := buildSanitizedShopEventData(sessionID, runID, claimID, StatusSucceeded, ReasonObjectiveCompleted, true, res)
+		evRes := res
+		evRes.ModelInvoked = modelInvoked
+		evData := buildSanitizedShopEventData(sessionID, runID, claimID, StatusSucceeded, ReasonObjectiveCompleted, true, evRes)
 		evData["purchases"] = 1
 		ev := PendingEvent{
 			Type:    EventShopSucceeded,
@@ -860,10 +899,11 @@ func (s *Service) finalizeShopUnknown(store *Store, runID, sessionID, claimID st
 		}
 
 		prevRunRev := run.Revision
+		modelInvoked := res.ModelInvoked || run.Decisions > 0
 		run.Revision = prevRunRev + 1
 		run.Status = StatusUnknown
 		run.Reason = reason
-		run.Decisions = 1
+		run.Decisions = shopDecisionCount(modelInvoked)
 		if res.BuySent {
 			run.Commands = 1
 		}
@@ -885,7 +925,9 @@ func (s *Service) finalizeShopUnknown(store *Store, runID, sessionID, claimID st
 			return err
 		}
 
-		evData := buildSanitizedShopEventData(sessionID, runID, claimID, StatusUnknown, reason, buySent, res)
+		evRes := res
+		evRes.ModelInvoked = modelInvoked
+		evData := buildSanitizedShopEventData(sessionID, runID, claimID, StatusUnknown, reason, buySent, evRes)
 		evData["purchase_pending"] = purchasePendingCommitted
 		ev := PendingEvent{
 			Type:    EventShopUnknown,
@@ -962,15 +1004,23 @@ func isVerifiedShopReceipt(res DarkPawnsShopResult) bool {
 	return true
 }
 
+func shopDecisionCount(modelInvoked bool) int {
+	if modelInvoked {
+		return 1
+	}
+	return 0
+}
+
 func buildSanitizedShopEventData(sessionID, runID, claimID, status, reason string, buySent bool, res DarkPawnsShopResult) map[string]any {
 	data := map[string]any{
-		"origin":     OriginWorker,
-		"session_id": sessionID,
-		"run_id":     runID,
-		"claim_id":   claimID,
-		"status":     status,
-		"reason":     reason,
-		"buy_sent":   buySent,
+		"origin":        OriginWorker,
+		"session_id":    sessionID,
+		"run_id":        runID,
+		"claim_id":      claimID,
+		"status":        status,
+		"reason":        reason,
+		"buy_sent":      buySent,
+		"model_invoked": res.ModelInvoked,
 	}
 	if res.PriceKnown && res.Price >= 0 {
 		data["price"] = res.Price

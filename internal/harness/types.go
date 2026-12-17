@@ -60,14 +60,14 @@ const (
 )
 
 const (
-	ReasonUnknownGold           = "unknown_gold"
-	ReasonInsufficientGold      = "insufficient_gold"
-	ReasonDuplicateBuyPrevented = "duplicate_buy_prevented"
-	ReasonBudgetExhausted       = "budget_exhausted"
-	ReasonObjectiveCompleted    = "objective_completed"
-	ReasonSessionStopped        = "session_stopped"
-	ReasonModelNonBuyAction     = "model_non_buy_action"
-	ReasonModelInvalidOutput    = "model_invalid_output"
+	ReasonUnknownGold                = "unknown_gold"
+	ReasonInsufficientGold           = "insufficient_gold"
+	ReasonDuplicateBuyPrevented      = "duplicate_buy_prevented"
+	ReasonBudgetExhausted            = "budget_exhausted"
+	ReasonObjectiveCompleted         = "objective_completed"
+	ReasonSessionStopped             = "session_stopped"
+	ReasonModelNonBuyAction          = "model_non_buy_action"
+	ReasonModelInvalidOutput         = "model_invalid_output"
 	ReasonModelProviderError         = "model_provider_error"
 	ReasonShopQueued                 = "shop_queued"
 	ReasonShopClaimed                = "shop_claimed"

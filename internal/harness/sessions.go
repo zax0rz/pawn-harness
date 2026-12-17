@@ -520,6 +520,7 @@ func (s *Service) sessionControl(ctx context.Context, op string, req SessionCont
 									"reason":           ReasonSessionStoppedAfterPending,
 									"purchase_pending": true,
 									"buy_sent":         true,
+									"model_invoked":    run.Decisions > 0,
 								},
 							}
 							if err := insertEvents(ctx, conn, run.RunID, run.Revision, lastRunSeq, []PendingEvent{unknownEvent}, now); err != nil {

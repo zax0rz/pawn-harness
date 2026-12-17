@@ -46,6 +46,7 @@ type Session struct {
 	shopUsed          bool
 	lastSeq           uint64
 	beforeBuy         func() error
+	preBuyEvidence    harness.DarkPawnsShopDecisionEvidence
 	closeOnce         sync.Once
 	closeErr          error
 	caller            toolCaller
@@ -181,6 +182,15 @@ func (s *Session) getBeforeBuy() func() error {
 	return s.beforeBuy
 }
 
+func (s *Session) preBuyDecisionEvidence() harness.DarkPawnsShopDecisionEvidence {
+	if s == nil {
+		return harness.DarkPawnsShopDecisionEvidence{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.preBuyEvidence
+}
+
 // Close sends a bounded disconnect (quit: true) and shuts down the child MCP process.
 // It is safe to call multiple times.
 func (s *Session) Close() error {
@@ -257,6 +267,10 @@ func (s *Session) Shop(ctx context.Context) (Result, error) {
 }
 
 func (s *Session) runShop(ctx context.Context, checkInitialRoom bool, expectedRoom int) (Result, error) {
+	s.mu.Lock()
+	s.preBuyEvidence = harness.DarkPawnsShopDecisionEvidence{}
+	s.mu.Unlock()
+
 	res := Result{
 		Status:   StatusBlocked,
 		Commands: []string{},
@@ -303,6 +317,10 @@ func (s *Session) runShop(ctx context.Context, checkInitialRoom bool, expectedRo
 		res.Reason = ReasonModelConfigMissing
 		return res, harness.SanitizeError(cfgErr)
 	}
+	if err := ctx.Err(); err != nil {
+		res.Reason = ReasonContextCancelled
+		return res, harness.UnavailableError("request cancelled")
+	}
 
 	goldVal := res.GoldBefore
 	shopState := harness.ShopState{
@@ -313,12 +331,22 @@ func (s *Session) runShop(ctx context.Context, checkInitialRoom bool, expectedRo
 	}
 
 	attempt, invErr := s.invokeModel(ctx, modelCfg, 1, shopState, s.modelTimeout)
+	res.ModelInvoked = attempt.Invoked
 	res.Choice = attempt.Choice
 	res.ModelID = attempt.ModelID
 	res.PromptDigest = attempt.PromptDigest
 	res.Raw = sanitizeModelRaw(attempt.Raw)
 	res.ParsedKey = attempt.ParsedKey
 	res.ModelError = attempt.Error
+
+	s.mu.Lock()
+	s.preBuyEvidence = harness.DarkPawnsShopDecisionEvidence{
+		ModelInvoked: res.ModelInvoked,
+		ModelID:      res.ModelID,
+		PromptDigest: res.PromptDigest,
+		ParsedKey:    res.ParsedKey,
+	}
+	s.mu.Unlock()
 
 	if invErr != nil {
 		res.Reason = ReasonContextCancelled

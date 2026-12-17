@@ -111,18 +111,31 @@ func TestToHarnessShopResultDropsRawModelText(t *testing.T) {
 		BreadAfter:       1,
 		BreadAfterKnown:  true,
 		BuySent:          true,
+		ModelInvoked:     true,
 		ModelID:          "m1",
 		Raw:              "SENSITIVE RAW MODEL OUTPUT",
 		ParsedKey:        harness.ActionBuyBread,
 		Commands:         []string{"look", "list", "look", "buy bread", "inventory", "score"},
 	}
 	out := toHarnessShopResult(in)
-	if out.Status != StatusSucceeded || out.Price != 3 || out.GoldAfter != 25 || out.BreadAfter != 1 || !out.BuySent {
+	if out.Status != StatusSucceeded || out.Price != 3 || out.GoldAfter != 25 || out.BreadAfter != 1 || !out.BuySent || !out.ModelInvoked {
 		t.Fatalf("unexpected converted result: %+v", out)
 	}
 	// Mutating original slice must not mutate converted slice.
 	in.Commands[0] = "mutated"
 	if out.Commands[0] != "look" {
 		t.Fatalf("expected cloned commands slice, got %v", out.Commands)
+	}
+
+	// False ModelInvoked is preserved even if Commands and ModelID are populated.
+	noModel := toHarnessShopResult(Result{
+		Status:       StatusBlocked,
+		Reason:       ReasonShopItemNotFound,
+		ModelInvoked: false,
+		ModelID:      "m1",
+		Commands:     []string{"look", "list"},
+	})
+	if noModel.ModelInvoked {
+		t.Fatalf("expected ModelInvoked=false to be preserved, got %+v", noModel)
 	}
 }

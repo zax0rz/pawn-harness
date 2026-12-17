@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -153,6 +154,22 @@ func TestHelperWorkerDPServer(t *testing.T) {
 		case "look":
 			lookCount++
 			saveRec()
+			if mode == "hold_initial_look" && lookCount == 1 {
+				_ = os.WriteFile(filepath.Join(stateDir, "initial_look.ready"), []byte("1"), 0o600)
+				waitForGate("initial_look.go")
+			}
+			if mode == "incomplete_gmcp_initial" && lookCount == 1 {
+				res := makeFakeDPPayload(seq, "Bakery "+secretRawGameText, gold, true, 8036, 0, true)
+				state := res.StructuredContent.(map[string]any)["state"].(map[string]any)
+				state["room"].(map[string]any)["known"] = false
+				return res, nil
+			}
+			if mode == "incomplete_gmcp_reval" && lookCount == 2 {
+				res := makeFakeDPPayload(seq, "Bakery "+secretRawGameText, gold, true, 8036, 0, true)
+				state := res.StructuredContent.(map[string]any)["state"].(map[string]any)
+				state["room"].(map[string]any)["known"] = false
+				return res, nil
+			}
 			if mode == "pause_before_buy" && lookCount == 2 {
 				_ = os.WriteFile(filepath.Join(stateDir, "before_buy.ready"), []byte("1"), 0o600)
 				waitForGate("before_buy.go")
@@ -160,6 +177,12 @@ func TestHelperWorkerDPServer(t *testing.T) {
 			return makeFakeDPPayload(seq, "Bakery "+secretRawGameText, gold, true, 8036, 0, true), nil
 		case "list":
 			saveRec()
+			if mode == "shop_item_not_found" {
+				noBreadList := " ##   Available   Item                                               Cost\n" +
+					"-------------------------------------------------------------------------\n" +
+					"  1)  Unlimited   A skin of water                                       5\n"
+				return makeFakeDPPayload(seq, noBreadList+secretRawGameText, gold, true, 8036, 0, true), nil
+			}
 			return makeFakeDPPayload(seq, dpSampleShopList+"\n"+secretRawGameText, gold, true, 8036, 0, true), nil
 		case "buy bread":
 			rec.BuyCount++
@@ -936,4 +959,585 @@ func runCLICmdRaw(t *testing.T, ctx context.Context, pawnBin, dbPath, op string,
 		}
 	}
 	return code, strings.TrimSpace(stdout.String())
+}
+
+func TestWorkerMCPDecisionAccountingMatchesModelInvocations(t *testing.T) {
+	dir, err := buildSessionBinaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pawnBin := filepath.Join(dir, "pawn")
+	workerBin := workerBinary(t)
+
+	assertPrivacy := func(t *testing.T, dbPath, dpBin, modelURL string) {
+		t.Helper()
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			data, err := os.ReadFile(dbPath + suffix)
+			if err != nil {
+				continue
+			}
+			for _, forbidden := range []string{secretCharPass, secretRawGameText, secretRawModelText, dpBin, modelURL} {
+				if forbidden != "" && bytes.Contains(data, []byte(forbidden)) {
+					t.Fatalf("SQLite file %s%s persisted forbidden secret/raw text %q", dbPath, suffix, forbidden)
+				}
+			}
+		}
+	}
+
+	assertEventModelInvoked := func(t *testing.T, ctx context.Context, dbPath, runID, wantEventType string, wantInvoked bool) {
+		t.Helper()
+		rev := runCLICmd(t, ctx, pawnBin, dbPath, "review", object{"run_id": runID})
+		evs := rev["events"].([]any)
+		for _, rawEv := range evs {
+			ev := rawEv.(map[string]any)
+			if ev["type"] == wantEventType {
+				data := ev["data"].(map[string]any)
+				got, ok := data["model_invoked"].(bool)
+				if !ok || got != wantInvoked {
+					t.Fatalf("%s event model_invoked = %v (present=%v), want %v; data=%#v", wantEventType, data["model_invoked"], ok, wantInvoked, data)
+				}
+				return
+			}
+		}
+		t.Fatalf("missing event %q in review events: %#v", wantEventType, evs)
+	}
+
+	t.Run("shop_item_not_found_zero_model_calls_zero_decisions", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		dbPath := filepath.Join(t.TempDir(), "not-found.db")
+		dpBin, stateDir := writeFakeDPExecutable(t, "shop_item_not_found")
+		modelURL, modelCalls := startHermeticModelServer(t, "m-nf", "buy_bread")
+
+		started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "nf-s1", "character_id": "Scout"})
+		sid := started["session_id"].(string)
+		queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "nf-shop", "expected_revision": 1})
+		runID := queued["run_id"].(string)
+
+		code, _, stderr := runWorkerOnceWithEnv(ctx, workerBin, makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-nf", true))
+		if code != 0 {
+			t.Fatalf("worker --once failed: code=%d stderr=%s", code, stderr)
+		}
+		if modelCalls.Load() != 0 {
+			t.Fatalf("expected 0 model HTTP calls, got %d", modelCalls.Load())
+		}
+		recs := readFakeDPRecords(t, stateDir)
+		if len(recs) != 1 || !reflect.DeepEqual(recs[0].Commands, []string{"look", "list"}) || recs[0].BuyCount != 0 {
+			t.Fatalf("unexpected fake dp record: %+v", recs)
+		}
+		waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+		att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+		runObj := att["run"].(map[string]any)
+		if att["status"] != "idle" || runObj["status"] != "blocked" || runObj["reason"] != "shop_item_not_found" || runObj["commands"] != float64(0) || runObj["decisions"] != float64(0) {
+			t.Fatalf("expected blocked/shop_item_not_found with decisions=0 commands=0, got %#v", att)
+		}
+		assertEventModelInvoked(t, ctx, dbPath, runID, "shop.blocked", false)
+		assertPrivacy(t, dbPath, dpBin, modelURL)
+	})
+
+	t.Run("incomplete_gmcp_state_before_model_zero_decisions", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		dbPath := filepath.Join(t.TempDir(), "inc-gmcp.db")
+		dpBin, stateDir := writeFakeDPExecutable(t, "incomplete_gmcp_initial")
+		modelURL, modelCalls := startHermeticModelServer(t, "m-ig", "buy_bread")
+
+		started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "ig-s1", "character_id": "Scout"})
+		sid := started["session_id"].(string)
+		queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "ig-shop", "expected_revision": 1})
+		runID := queued["run_id"].(string)
+
+		code, _, stderr := runWorkerOnceWithEnv(ctx, workerBin, makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-ig", true))
+		if code != 0 {
+			t.Fatalf("worker --once failed: code=%d stderr=%s", code, stderr)
+		}
+		if modelCalls.Load() != 0 {
+			t.Fatalf("expected 0 model HTTP calls, got %d", modelCalls.Load())
+		}
+		recs := readFakeDPRecords(t, stateDir)
+		if len(recs) != 1 || !reflect.DeepEqual(recs[0].Commands, []string{"look"}) || recs[0].BuyCount != 0 {
+			t.Fatalf("unexpected fake dp record: %+v", recs)
+		}
+		waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+		att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+		runObj := att["run"].(map[string]any)
+		if att["status"] != "idle" || runObj["status"] != "blocked" || runObj["reason"] != "incomplete_gmcp_state" || runObj["commands"] != float64(0) || runObj["decisions"] != float64(0) {
+			t.Fatalf("expected blocked/incomplete_gmcp_state with decisions=0 commands=0, got %#v", att)
+		}
+		assertEventModelInvoked(t, ctx, dbPath, runID, "shop.blocked", false)
+		assertPrivacy(t, dbPath, dpBin, modelURL)
+	})
+
+	t.Run("incomplete_gmcp_state_after_model_reval_one_decision", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		dbPath := filepath.Join(t.TempDir(), "inc-reval.db")
+		dpBin, stateDir := writeFakeDPExecutable(t, "incomplete_gmcp_reval")
+		modelURL, modelCalls := startHermeticModelServer(t, "m-ir", "buy_bread")
+
+		started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "ir-s1", "character_id": "Scout"})
+		sid := started["session_id"].(string)
+		queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "ir-shop", "expected_revision": 1})
+		runID := queued["run_id"].(string)
+
+		code, _, stderr := runWorkerOnceWithEnv(ctx, workerBin, makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-ir", true))
+		if code != 0 {
+			t.Fatalf("worker --once failed: code=%d stderr=%s", code, stderr)
+		}
+		if modelCalls.Load() != 1 {
+			t.Fatalf("expected 1 model HTTP call, got %d", modelCalls.Load())
+		}
+		recs := readFakeDPRecords(t, stateDir)
+		if len(recs) != 1 || !reflect.DeepEqual(recs[0].Commands, []string{"look", "list", "look"}) || recs[0].BuyCount != 0 {
+			t.Fatalf("unexpected fake dp record: %+v", recs)
+		}
+		waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+		att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+		runObj := att["run"].(map[string]any)
+		if att["status"] != "idle" || runObj["status"] != "blocked" || runObj["reason"] != "incomplete_gmcp_state" || runObj["commands"] != float64(0) || runObj["decisions"] != float64(1) {
+			t.Fatalf("expected blocked/incomplete_gmcp_state after model with decisions=1 commands=0, got %#v", att)
+		}
+		assertEventModelInvoked(t, ctx, dbPath, runID, "shop.blocked", true)
+		assertPrivacy(t, dbPath, dpBin, modelURL)
+	})
+
+	t.Run("model_provider_http_error_one_decision", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		dbPath := filepath.Join(t.TempDir(), "http-err.db")
+		dpBin, stateDir := writeFakeDPExecutable(t, "success")
+		var modelCalls atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			modelCalls.Add(1)
+			http.Error(w, "internal error "+secretRawModelText, http.StatusInternalServerError)
+		}))
+		t.Cleanup(ts.Close)
+		modelURL := ts.URL + "/v1/chat/completions"
+
+		started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "he-s1", "character_id": "Scout"})
+		sid := started["session_id"].(string)
+		queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "he-shop", "expected_revision": 1})
+		runID := queued["run_id"].(string)
+
+		code, _, stderr := runWorkerOnceWithEnv(ctx, workerBin, makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-he", true))
+		if code != 0 {
+			t.Fatalf("worker --once failed: code=%d stderr=%s", code, stderr)
+		}
+		if modelCalls.Load() != 1 {
+			t.Fatalf("expected 1 model HTTP call, got %d", modelCalls.Load())
+		}
+		recs := readFakeDPRecords(t, stateDir)
+		if len(recs) != 1 || recs[0].BuyCount != 0 {
+			t.Fatalf("unexpected fake dp record: %+v", recs)
+		}
+		waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+		att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+		runObj := att["run"].(map[string]any)
+		if att["status"] != "idle" || runObj["status"] != "blocked" || runObj["reason"] != "model_provider_error" || runObj["commands"] != float64(0) || runObj["decisions"] != float64(1) {
+			t.Fatalf("expected blocked/model_provider_error with decisions=1 commands=0, got %#v", att)
+		}
+		assertEventModelInvoked(t, ctx, dbPath, runID, "shop.blocked", true)
+		assertPrivacy(t, dbPath, dpBin, modelURL)
+	})
+
+	t.Run("model_provider_unreachable_one_decision", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().String()
+		_ = ln.Close()
+		modelURL := "http://" + addr + "/v1/chat/completions"
+
+		dbPath := filepath.Join(t.TempDir(), "unreach.db")
+		dpBin, stateDir := writeFakeDPExecutable(t, "success")
+
+		started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "ur-s1", "character_id": "Scout"})
+		sid := started["session_id"].(string)
+		queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "ur-shop", "expected_revision": 1})
+		runID := queued["run_id"].(string)
+
+		code, _, stderr := runWorkerOnceWithEnv(ctx, workerBin, makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-ur", true))
+		if code != 0 {
+			t.Fatalf("worker --once failed: code=%d stderr=%s", code, stderr)
+		}
+		recs := readFakeDPRecords(t, stateDir)
+		if len(recs) != 1 || recs[0].BuyCount != 0 {
+			t.Fatalf("unexpected fake dp record: %+v", recs)
+		}
+		waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+		att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+		runObj := att["run"].(map[string]any)
+		if att["status"] != "idle" || runObj["status"] != "blocked" || runObj["reason"] != "model_provider_error" || runObj["commands"] != float64(0) || runObj["decisions"] != float64(1) {
+			t.Fatalf("expected blocked/model_provider_error with decisions=1 commands=0, got %#v", att)
+		}
+		assertEventModelInvoked(t, ctx, dbPath, runID, "shop.blocked", true)
+		assertPrivacy(t, dbPath, dpBin, modelURL)
+	})
+
+	t.Run("model_non_buy_and_insufficient_gold_one_decision", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			dpMode     string
+			reply      string
+			wantReason string
+		}{
+			{"non_buy", "success", "wait", "model_non_buy_action"},
+			{"insufficient_gold", "insufficient_gold", "buy_bread", "insufficient_gold"},
+			{"invalid_output", "success", "invalid " + secretRawModelText, "model_invalid_output"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+
+				dbPath := filepath.Join(t.TempDir(), tc.name+".db")
+				dpBin, stateDir := writeFakeDPExecutable(t, tc.dpMode)
+				modelURL, modelCalls := startHermeticModelServer(t, "m-"+tc.name, tc.reply)
+
+				started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "mb-s1-" + tc.name, "character_id": "Scout"})
+				sid := started["session_id"].(string)
+				queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "mb-shop-" + tc.name, "expected_revision": 1})
+				runID := queued["run_id"].(string)
+
+				code, _, stderr := runWorkerOnceWithEnv(ctx, workerBin, makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-"+tc.name, true))
+				if code != 0 {
+					t.Fatalf("worker --once failed: code=%d stderr=%s", code, stderr)
+				}
+				if modelCalls.Load() != 1 {
+					t.Fatalf("expected 1 model HTTP call, got %d", modelCalls.Load())
+				}
+				recs := readFakeDPRecords(t, stateDir)
+				if len(recs) != 1 || recs[0].BuyCount != 0 {
+					t.Fatalf("unexpected fake dp record: %+v", recs)
+				}
+				waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+				att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+				runObj := att["run"].(map[string]any)
+				if att["status"] != "idle" || runObj["status"] != "blocked" || runObj["reason"] != tc.wantReason || runObj["commands"] != float64(0) || runObj["decisions"] != float64(1) {
+					t.Fatalf("case %s: expected blocked/%s decisions=1 commands=0, got %#v", tc.name, tc.wantReason, att)
+				}
+				assertEventModelInvoked(t, ctx, dbPath, runID, "shop.blocked", true)
+				assertPrivacy(t, dbPath, dpBin, modelURL)
+			})
+		}
+	})
+
+	t.Run("sigterm_before_model_zero_decisions", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		dbPath := filepath.Join(t.TempDir(), "cancel-before-model.db")
+		dpBin, stateDir := writeFakeDPExecutable(t, "hold_initial_look")
+		modelURL, modelCalls := startHermeticModelServer(t, "m-cbm", "buy_bread")
+
+		started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "cbm-s1", "character_id": "Scout"})
+		sid := started["session_id"].(string)
+		queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "cbm-shop", "expected_revision": 1})
+		runID := queued["run_id"].(string)
+
+		cmd := exec.Command(workerBin)
+		cmd.Env = makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-cbm", true)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start worker: %v", err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+				_, _ = cmd.Process.Wait()
+			}
+		})
+
+		waitFileExists(t, filepath.Join(stateDir, "initial_look.ready"), 15*time.Second)
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatalf("signal worker: %v", err)
+		}
+		_ = os.WriteFile(filepath.Join(stateDir, "initial_look.go"), []byte("1"), 0o600)
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("worker did not exit cleanly on SIGTERM: %v stderr=%s", err, stderr.String())
+		}
+
+		if modelCalls.Load() != 0 {
+			t.Fatalf("expected 0 model HTTP calls on pre-model cancel, got %d", modelCalls.Load())
+		}
+		recs := readFakeDPRecords(t, stateDir)
+		if len(recs) != 1 || recs[0].BuyCount != 0 {
+			t.Fatalf("unexpected dp record: %+v", recs)
+		}
+		waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+		att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+		runObj := att["run"].(map[string]any)
+		if att["status"] != "idle" || runObj["status"] != "blocked" || runObj["reason"] != "context_cancelled" || runObj["commands"] != float64(0) || runObj["decisions"] != float64(0) {
+			t.Fatalf("expected blocked/context_cancelled decisions=0 commands=0, got %#v", att)
+		}
+		assertEventModelInvoked(t, ctx, dbPath, runID, "shop.blocked", false)
+		assertPrivacy(t, dbPath, dpBin, modelURL)
+	})
+
+	t.Run("sigterm_during_model_call_one_decision", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		dbPath := filepath.Join(t.TempDir(), "cancel-during-model.db")
+		dpBin, stateDir := writeFakeDPExecutable(t, "success")
+
+		var modelCalls atomic.Int32
+		modelEntered := make(chan struct{}, 1)
+		releaseModel := make(chan struct{})
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			modelCalls.Add(1)
+			select {
+			case modelEntered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+			case <-releaseModel:
+			}
+		}))
+		t.Cleanup(ts.Close)
+		t.Cleanup(func() { close(releaseModel) })
+		modelURL := ts.URL + "/v1/chat/completions"
+
+		started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "cdm-s1", "character_id": "Scout"})
+		sid := started["session_id"].(string)
+		queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "cdm-shop", "expected_revision": 1})
+		runID := queued["run_id"].(string)
+
+		cmd := exec.Command(workerBin)
+		cmd.Env = makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-cdm", true)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start worker: %v", err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+				_, _ = cmd.Process.Wait()
+			}
+		})
+
+		select {
+		case <-modelEntered:
+		case <-time.After(15 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatalf("timed out waiting for model request")
+		}
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatalf("signal worker: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("worker did not exit cleanly on SIGTERM: %v stderr=%s", err, stderr.String())
+		}
+
+		if modelCalls.Load() != 1 {
+			t.Fatalf("expected 1 model HTTP call, got %d", modelCalls.Load())
+		}
+		recs := readFakeDPRecords(t, stateDir)
+		if len(recs) != 1 || recs[0].BuyCount != 0 {
+			t.Fatalf("unexpected dp record: %+v", recs)
+		}
+		waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+		att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+		runObj := att["run"].(map[string]any)
+		if att["status"] != "idle" || runObj["status"] != "blocked" || runObj["reason"] != "context_cancelled" || runObj["commands"] != float64(0) || runObj["decisions"] != float64(1) {
+			t.Fatalf("expected blocked/context_cancelled decisions=1 commands=0, got %#v", att)
+		}
+		assertEventModelInvoked(t, ctx, dbPath, runID, "shop.blocked", true)
+		assertPrivacy(t, dbPath, dpBin, modelURL)
+	})
+
+	t.Run("stop_and_sigkill_after_purchase_pending_preserve_one_decision", func(t *testing.T) {
+		for _, mode := range []string{"manual_stop", "sigkill"} {
+			t.Run(mode, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+
+				dbPath := filepath.Join(t.TempDir(), mode+"-pending.db")
+				dpBin, stateDir := writeFakeDPExecutable(t, "hold_during_buy")
+				modelURL, modelCalls := startHermeticModelServer(t, "m-pp", "buy_bread")
+
+				started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "pp-s1-" + mode, "character_id": "Scout"})
+				sid := started["session_id"].(string)
+				queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "pp-shop-" + mode, "expected_revision": 1})
+				runID := queued["run_id"].(string)
+
+				cmd := exec.Command(workerBin, "--once")
+				cmd.Env = makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-pp", true)
+				if err := cmd.Start(); err != nil {
+					t.Fatalf("start worker: %v", err)
+				}
+
+				waitFileExists(t, filepath.Join(stateDir, "during_buy.ready"), 15*time.Second)
+				if modelCalls.Load() != 1 {
+					_ = cmd.Process.Kill()
+					t.Fatalf("expected 1 model HTTP call before purchase_pending, got %d", modelCalls.Load())
+				}
+
+				attPending := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+				pendingRun := attPending["run"].(map[string]any)
+				if pendingRun["status"] != "purchase_pending" || pendingRun["decisions"] != float64(1) {
+					_ = cmd.Process.Kill()
+					t.Fatalf("expected purchase_pending with decisions=1, got %#v", attPending)
+				}
+				assertEventModelInvoked(t, ctx, dbPath, runID, "shop.purchase_pending", true)
+
+				if mode == "manual_stop" {
+					stopped := runCLICmd(t, ctx, pawnBin, dbPath, "session.stop", object{
+						"session_id":        sid,
+						"request_id":        "pp-stop",
+						"expected_revision": attPending["revision"],
+					})
+					stoppedRun := stopped["run"].(map[string]any)
+					if stopped["status"] != "stopped" || stoppedRun["status"] != "unknown" || stoppedRun["reason"] != "session_stopped_after_purchase_pending" || stoppedRun["decisions"] != float64(1) {
+						_ = os.WriteFile(filepath.Join(stateDir, "during_buy.go"), []byte("1"), 0o600)
+						_ = cmd.Wait()
+						t.Fatalf("expected unknown/session_stopped_after_purchase_pending with decisions=1, got %#v", stopped)
+					}
+					_ = os.WriteFile(filepath.Join(stateDir, "during_buy.go"), []byte("1"), 0o600)
+					_ = cmd.Wait()
+					after := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+					afterRun := after["run"].(map[string]any)
+					if afterRun["status"] != "unknown" || afterRun["decisions"] != float64(1) {
+						t.Fatalf("uncertainty or decisions lost after worker exit: %#v", after)
+					}
+					assertEventModelInvoked(t, ctx, dbPath, runID, "shop.unknown", true)
+				} else {
+					if err := cmd.Process.Kill(); err != nil {
+						t.Fatalf("kill worker: %v", err)
+					}
+					_ = cmd.Wait()
+					_ = os.WriteFile(filepath.Join(stateDir, "during_buy.go"), []byte("1"), 0o600)
+					after := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+					afterRun := after["run"].(map[string]any)
+					if afterRun["status"] != "purchase_pending" || afterRun["decisions"] != float64(1) {
+						t.Fatalf("expected purchase_pending with decisions=1 after SIGKILL, got %#v", after)
+					}
+				}
+
+				recs := readFakeDPRecords(t, stateDir)
+				if len(recs) != 1 {
+					t.Fatalf("expected 1 dp record, got %+v", recs)
+				}
+				waitPIDGone(t, recs[0].PID, 3*time.Second)
+				assertPrivacy(t, dbPath, dpBin, modelURL)
+			})
+		}
+	})
+
+	t.Run("verified_success_and_ambiguous_buy_one_decision", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			dpMode     string
+			wantStatus string
+			wantSess   string
+			wantBread  int
+			wantEvent  string
+		}{
+			{"succeeded", "success", "succeeded", "idle", 1, "shop.succeeded"},
+			{"ambiguous_buy", "ambiguous_buy", "unknown", "active", 0, "shop.unknown"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+
+				dbPath := filepath.Join(t.TempDir(), tc.name+"-dec.db")
+				dpBin, stateDir := writeFakeDPExecutable(t, tc.dpMode)
+				modelURL, modelCalls := startHermeticModelServer(t, "m-"+tc.name, "buy_bread")
+
+				started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "ps-s1-" + tc.name, "character_id": "Scout"})
+				sid := started["session_id"].(string)
+				queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "ps-shop-" + tc.name, "expected_revision": 1})
+				runID := queued["run_id"].(string)
+
+				code, _, stderr := runWorkerOnceWithEnv(ctx, workerBin, makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-"+tc.name, true))
+				if code != 0 {
+					t.Fatalf("worker --once failed: code=%d stderr=%s", code, stderr)
+				}
+				if modelCalls.Load() != 1 {
+					t.Fatalf("expected 1 model HTTP call, got %d", modelCalls.Load())
+				}
+				recs := readFakeDPRecords(t, stateDir)
+				if len(recs) != 1 || recs[0].BuyCount != 1 {
+					t.Fatalf("unexpected fake dp record: %+v", recs)
+				}
+				waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+				att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+				runObj := att["run"].(map[string]any)
+				stateObj := runObj["state"].(map[string]any)
+				if att["status"] != tc.wantSess || runObj["status"] != tc.wantStatus || runObj["decisions"] != float64(1) || runObj["commands"] != float64(1) || stateObj["bread"] != float64(tc.wantBread) {
+					t.Fatalf("case %s: unexpected state %#v", tc.name, att)
+				}
+				assertEventModelInvoked(t, ctx, dbPath, runID, tc.wantEvent, true)
+				assertPrivacy(t, dbPath, dpBin, modelURL)
+			})
+		}
+	})
+
+	t.Run("pause_fence_after_model_one_decision", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		dbPath := filepath.Join(t.TempDir(), "pause-fence-dec.db")
+		dpBin, stateDir := writeFakeDPExecutable(t, "pause_before_buy")
+		modelURL, modelCalls := startHermeticModelServer(t, "m-pf", "buy_bread")
+
+		started := runCLICmd(t, ctx, pawnBin, dbPath, "session.start", object{"request_id": "pf-s1", "character_id": "Scout"})
+		sid := started["session_id"].(string)
+		queued := runCLICmd(t, ctx, pawnBin, dbPath, "session.shop", object{"session_id": sid, "request_id": "pf-shop", "expected_revision": 1})
+		runID := queued["run_id"].(string)
+
+		done := make(chan int, 1)
+		go func() {
+			code, _, _ := runWorkerOnceWithEnv(ctx, workerBin, makeShopWorkerEnv(dbPath, dpBin, "Scout", modelURL, "m-pf", true))
+			done <- code
+		}()
+
+		waitFileExists(t, filepath.Join(stateDir, "before_buy.ready"), 15*time.Second)
+		att := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+		runCLICmd(t, ctx, pawnBin, dbPath, "session.pause", object{
+			"session_id":        sid,
+			"request_id":        "pf-pause",
+			"expected_revision": att["revision"],
+		})
+		_ = os.WriteFile(filepath.Join(stateDir, "before_buy.go"), []byte("1"), 0o600)
+
+		if code := <-done; code != 0 {
+			t.Fatalf("worker --once exited %d", code)
+		}
+		if modelCalls.Load() != 1 {
+			t.Fatalf("expected 1 model HTTP call before pause fence, got %d", modelCalls.Load())
+		}
+		recs := readFakeDPRecords(t, stateDir)
+		if len(recs) != 1 || recs[0].BuyCount != 0 {
+			t.Fatalf("expected 0 buys after pause fence: %+v", recs)
+		}
+		waitPIDGone(t, recs[0].PID, 3*time.Second)
+
+		finalAtt := runCLICmd(t, ctx, pawnBin, dbPath, "session.attach", object{"session_id": sid})
+		runObj := finalAtt["run"].(map[string]any)
+		if finalAtt["status"] != "idle" || runObj["status"] != "blocked" || runObj["reason"] != "session_paused" || runObj["commands"] != float64(0) || runObj["decisions"] != float64(1) {
+			t.Fatalf("expected blocked/session_paused decisions=1 commands=0, got %#v", finalAtt)
+		}
+		assertEventModelInvoked(t, ctx, dbPath, runID, "shop.blocked", true)
+		assertPrivacy(t, dbPath, dpBin, modelURL)
+	})
 }

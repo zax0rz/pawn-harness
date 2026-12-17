@@ -14,16 +14,29 @@ import (
 )
 
 type fakeShopSession struct {
-	mu        sync.Mutex
-	beforeBuy func() error
-	shopFn    func(ctx context.Context, beforeBuy func() error) (DarkPawnsShopResult, error)
-	closed    atomic.Bool
-	closeCnt  atomic.Int32
+	mu             sync.Mutex
+	beforeBuy      func() error
+	preBuyEvidence DarkPawnsShopDecisionEvidence
+	shopFn         func(ctx context.Context, beforeBuy func() error) (DarkPawnsShopResult, error)
+	closed         atomic.Bool
+	closeCnt       atomic.Int32
 }
 
 func (f *fakeShopSession) SetBeforeBuy(fn func() error) {
 	f.mu.Lock()
 	f.beforeBuy = fn
+	f.mu.Unlock()
+}
+
+func (f *fakeShopSession) PreBuyDecisionEvidence() DarkPawnsShopDecisionEvidence {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.preBuyEvidence
+}
+
+func (f *fakeShopSession) setPreBuyEvidence(ev DarkPawnsShopDecisionEvidence) {
+	f.mu.Lock()
+	f.preBuyEvidence = ev
 	f.mu.Unlock()
 }
 
@@ -75,6 +88,7 @@ func verifiedResult(goldBefore, price int) DarkPawnsShopResult {
 		RoomAfter:        8036,
 		RoomAfterKnown:   true,
 		BuySent:          true,
+		ModelInvoked:     true,
 		ModelID:          "local-test-model",
 		ParsedKey:        ActionBuyBread,
 		PromptDigest:     strings.Repeat("a", 64),
@@ -1219,4 +1233,451 @@ func TestShopPromptDigestSanitizationAndGeminiIsolation(t *testing.T) {
 	if !foundDigest {
 		t.Fatalf("expected shop.succeeded to preserve sha256:-prefixed prompt_digest, events=%+v", rev.Events)
 	}
+}
+
+func TestShopDecisionAccountingExplicitEvidence(t *testing.T) {
+	t.Run("blocked_uses_explicit_model_invoked_not_commands_or_model_id", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			res           DarkPawnsShopResult
+			wantReason    string
+			wantDecisions int
+			wantInvoked   bool
+		}{
+			{
+				name: "shop_item_not_found_with_commands_zero_decisions",
+				res: DarkPawnsShopResult{
+					Status:           StatusBlocked,
+					Reason:           "shop_item_not_found",
+					GoldBefore:       28,
+					GoldBeforeKnown:  true,
+					BreadBefore:      0,
+					BreadBeforeKnown: true,
+					ModelInvoked:     false,
+					Commands:         []string{"look", "list"},
+				},
+				wantReason:    "shop_item_not_found",
+				wantDecisions: 0,
+				wantInvoked:   false,
+			},
+			{
+				name: "incomplete_gmcp_state_with_commands_zero_decisions",
+				res: DarkPawnsShopResult{
+					Status:       StatusBlocked,
+					Reason:       "incomplete_gmcp_state",
+					ModelInvoked: false,
+					Commands:     []string{"look"},
+				},
+				wantReason:    "incomplete_gmcp_state",
+				wantDecisions: 0,
+				wantInvoked:   false,
+			},
+			{
+				name: "model_id_and_commands_without_invocation_zero_decisions",
+				res: DarkPawnsShopResult{
+					Status:       StatusBlocked,
+					Reason:       "shop_item_not_found",
+					ModelInvoked: false,
+					ModelID:      "configured-model-id",
+					Commands:     []string{"look", "list"},
+				},
+				wantReason:    "shop_item_not_found",
+				wantDecisions: 0,
+				wantInvoked:   false,
+			},
+			{
+				name: "explicit_invocation_without_model_id_or_commands_one_decision",
+				res: DarkPawnsShopResult{
+					Status:       StatusBlocked,
+					Reason:       ReasonModelProviderError,
+					ModelError:   ModelErrProviderUnreachable,
+					ModelInvoked: true,
+				},
+				wantReason:    ReasonModelProviderError,
+				wantDecisions: 1,
+				wantInvoked:   true,
+			},
+			{
+				name: "explicit_invocation_model_error_with_commands_one_decision",
+				res: DarkPawnsShopResult{
+					Status:       StatusBlocked,
+					Reason:       ReasonModelInvalidOutput,
+					ModelError:   ModelErrInvalidOutput,
+					ModelID:      "local-model-1",
+					ModelInvoked: true,
+					Commands:     []string{"look", "list"},
+				},
+				wantReason:    ReasonModelInvalidOutput,
+				wantDecisions: 1,
+				wantInvoked:   true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				svc, _ := newWorkerTestService(t)
+				svc.SetDarkPawnsAdapter(&fakeShopAdapter{
+					charName: "scout",
+					connectFn: func(ctx context.Context) (DarkPawnsSession, error) {
+						return &fakeShopSession{
+							shopFn: func(ctx context.Context, beforeBuy func() error) (DarkPawnsShopResult, error) {
+								return tc.res, nil
+							},
+						}, nil
+					},
+				})
+
+				s, err := svc.SessionStart(ctx, SessionStartRequest{RequestID: "dec-s-" + tc.name, CharacterID: "scout"})
+				if err != nil {
+					t.Fatalf("SessionStart: %v", err)
+				}
+				q, err := svc.SessionShop(ctx, SessionShopRequest{SessionID: s.SessionID, RequestID: "dec-q-" + tc.name, ExpectedRevision: bgIntPtr(1)})
+				if err != nil {
+					t.Fatalf("SessionShop: %v", err)
+				}
+				stats, err := svc.DrainBackground(ctx)
+				if err != nil || stats.ShopBlocked != 1 {
+					t.Fatalf("DrainBackground: stats=%+v err=%v", stats, err)
+				}
+
+				att, err := svc.SessionAttach(ctx, SessionAttachRequest{SessionID: s.SessionID})
+				if err != nil || att.Run == nil {
+					t.Fatalf("SessionAttach: err=%v snap=%+v", err, att)
+				}
+				if att.Status != SessionStatusIdle || att.Run.Status != StatusBlocked || att.Run.Reason != tc.wantReason || att.Run.Commands != 0 || att.Run.Decisions != tc.wantDecisions {
+					t.Fatalf("got run=%+v sess=%s; want blocked/%s decisions=%d commands=0", att.Run, att.Status, tc.wantReason, tc.wantDecisions)
+				}
+
+				rev, err := svc.Review(ctx, ReviewRequest{RunID: q.RunID})
+				if err != nil {
+					t.Fatalf("Review: %v", err)
+				}
+				found := false
+				for _, ev := range rev.Events {
+					if ev.Type == EventShopBlocked {
+						found = true
+						if ev.Data["model_invoked"] != tc.wantInvoked {
+							t.Fatalf("shop.blocked model_invoked = %v, want %v", ev.Data["model_invoked"], tc.wantInvoked)
+						}
+					}
+				}
+				if !found {
+					t.Fatalf("missing shop.blocked event")
+				}
+			})
+		}
+	})
+
+	t.Run("succeeded_and_unknown_do_not_infer_decisions_from_status_or_buy", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			modelInvoked  bool
+			unknown       bool
+			wantStatus    string
+			wantDecisions int
+			wantBread     int
+		}{
+			{"succeeded_without_invocation_evidence", false, false, StatusSucceeded, 0, 1},
+			{"succeeded_with_invocation_evidence", true, false, StatusSucceeded, 1, 1},
+			{"unknown_without_invocation_evidence", false, true, StatusUnknown, 0, 0},
+			{"unknown_with_invocation_evidence", true, true, StatusUnknown, 1, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				svc, _ := newWorkerTestService(t)
+				svc.SetDarkPawnsAdapter(&fakeShopAdapter{
+					charName: "scout",
+					connectFn: func(ctx context.Context) (DarkPawnsSession, error) {
+						sess := &fakeShopSession{}
+						sess.shopFn = func(ctx context.Context, beforeBuy func() error) (DarkPawnsShopResult, error) {
+							sess.setPreBuyEvidence(DarkPawnsShopDecisionEvidence{
+								ModelInvoked: tc.modelInvoked,
+								ModelID:      "local-test-model",
+								ParsedKey:    ActionBuyBread,
+							})
+							if err := beforeBuy(); err != nil {
+								return DarkPawnsShopResult{Status: StatusBlocked, Reason: "before_buy_hook_failed", ModelInvoked: tc.modelInvoked}, err
+							}
+							if tc.unknown {
+								return DarkPawnsShopResult{
+									Status:          StatusUnknown,
+									Reason:          "receipt_unconfirmed",
+									Price:           3,
+									PriceKnown:      true,
+									GoldBefore:      28,
+									GoldBeforeKnown: true,
+									BuySent:         true,
+									ModelInvoked:    tc.modelInvoked,
+									ModelID:         "local-test-model",
+									Commands:        []string{"look", "list", "look", "buy bread", "inventory", "score"},
+								}, UnavailableError("receipt unconfirmed")
+							}
+							res := verifiedResult(28, 3)
+							res.ModelInvoked = tc.modelInvoked
+							return res, nil
+						}
+						return sess, nil
+					},
+				})
+
+				s, _ := svc.SessionStart(ctx, SessionStartRequest{RequestID: "inf-s-" + tc.name, CharacterID: "scout"})
+				q, _ := svc.SessionShop(ctx, SessionShopRequest{SessionID: s.SessionID, RequestID: "inf-q-" + tc.name, ExpectedRevision: bgIntPtr(1)})
+				if _, err := svc.DrainBackground(ctx); err != nil {
+					t.Fatalf("DrainBackground: %v", err)
+				}
+				att, err := svc.SessionAttach(ctx, SessionAttachRequest{SessionID: s.SessionID})
+				if err != nil || att.Run == nil {
+					t.Fatalf("SessionAttach: err=%v snap=%+v", err, att)
+				}
+				if att.Run.Status != tc.wantStatus || att.Run.Commands != 1 || att.Run.State.Bread != tc.wantBread || att.Run.Decisions != tc.wantDecisions {
+					t.Fatalf("case %s: got run=%+v, want status=%s commands=1 bread=%d decisions=%d", tc.name, att.Run, tc.wantStatus, tc.wantBread, tc.wantDecisions)
+				}
+				rev, err := svc.Review(ctx, ReviewRequest{RunID: q.RunID})
+				if err != nil {
+					t.Fatalf("Review: %v", err)
+				}
+				wantEv := EventShopSucceeded
+				if tc.unknown {
+					wantEv = EventShopUnknown
+				}
+				found := false
+				for _, ev := range rev.Events {
+					if ev.Type == wantEv {
+						found = true
+						if ev.Data["model_invoked"] != tc.modelInvoked {
+							t.Fatalf("%s model_invoked = %v, want %v", wantEv, ev.Data["model_invoked"], tc.modelInvoked)
+						}
+					}
+				}
+				if !found {
+					t.Fatalf("missing %s event", wantEv)
+				}
+			})
+		}
+	})
+
+	t.Run("cancellation_pre_model_post_model_and_post_pending", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			modelInvoked  bool
+			commitPending bool
+			wantStatus    string
+			wantDecisions int
+			wantCommands  int
+		}{
+			{"cancel_before_model", false, false, StatusBlocked, 0, 0},
+			{"cancel_after_model_before_pending", true, false, StatusBlocked, 1, 0},
+			{"cancel_after_pending_before_buy", true, true, StatusUnknown, 1, 0},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, _ := newWorkerTestService(t)
+				ctx, cancel := context.WithCancel(context.Background())
+
+				svc.SetDarkPawnsAdapter(&fakeShopAdapter{
+					charName: "scout",
+					connectFn: func(ctx context.Context) (DarkPawnsSession, error) {
+						sess := &fakeShopSession{}
+						sess.shopFn = func(shopCtx context.Context, beforeBuy func() error) (DarkPawnsShopResult, error) {
+							if tc.commitPending {
+								sess.setPreBuyEvidence(DarkPawnsShopDecisionEvidence{
+									ModelInvoked: tc.modelInvoked,
+									ModelID:      "local-cancel-model",
+									ParsedKey:    ActionBuyBread,
+								})
+								if err := beforeBuy(); err != nil {
+									return DarkPawnsShopResult{Status: StatusBlocked, Reason: "before_buy_hook_failed", ModelInvoked: tc.modelInvoked}, err
+								}
+								cancel()
+								return DarkPawnsShopResult{
+									Status:       StatusBlocked,
+									Reason:       ReasonContextCancelled,
+									BuySent:      false,
+									ModelInvoked: tc.modelInvoked,
+									ModelID:      "local-cancel-model",
+									Commands:     []string{"look", "list", "look"},
+								}, UnavailableError("request cancelled")
+							}
+							cancel()
+							if tc.modelInvoked {
+								if err := beforeBuy(); err != nil {
+									return DarkPawnsShopResult{
+										Status:       StatusBlocked,
+										Reason:       "before_buy_hook_failed",
+										BuySent:      false,
+										ModelInvoked: true,
+										ModelID:      "local-cancel-model",
+										Commands:     []string{"look", "list", "look"},
+									}, err
+								}
+							}
+							return DarkPawnsShopResult{
+								Status:       StatusBlocked,
+								Reason:       ReasonContextCancelled,
+								BuySent:      false,
+								ModelInvoked: false,
+								Commands:     []string{"look"},
+							}, UnavailableError("request cancelled")
+						}
+						return sess, nil
+					},
+				})
+
+				s, _ := svc.SessionStart(context.Background(), SessionStartRequest{RequestID: "cn-s-" + tc.name, CharacterID: "scout"})
+				_, _ = svc.SessionShop(context.Background(), SessionShopRequest{SessionID: s.SessionID, RequestID: "cn-q-" + tc.name, ExpectedRevision: bgIntPtr(1)})
+				_, _ = svc.DrainBackground(ctx)
+
+				att, err := svc.SessionAttach(context.Background(), SessionAttachRequest{SessionID: s.SessionID})
+				if err != nil || att.Run == nil {
+					t.Fatalf("SessionAttach: err=%v snap=%+v", err, att)
+				}
+				if att.Run.Status != tc.wantStatus || att.Run.Reason != ReasonContextCancelled || att.Run.Decisions != tc.wantDecisions || att.Run.Commands != tc.wantCommands {
+					t.Fatalf("case %s: got run=%+v, want status=%s reason=%s decisions=%d commands=%d", tc.name, att.Run, tc.wantStatus, ReasonContextCancelled, tc.wantDecisions, tc.wantCommands)
+				}
+			})
+		}
+	})
+}
+
+func TestShopDecisionAccountingPreBuyFenceStopAndCrash(t *testing.T) {
+	t.Run("purchase_pending_crash_and_stop_preserve_explicit_pre_buy_evidence", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			modelInvoked  bool
+			doStop        bool
+			wantStatus    string
+			wantDecisions int
+		}{
+			{"crash_with_pre_buy_evidence", true, false, StatusPurchasePending, 1},
+			{"crash_without_pre_buy_evidence", false, false, StatusPurchasePending, 0},
+			{"stop_with_pre_buy_evidence", true, true, StatusUnknown, 1},
+			{"stop_without_pre_buy_evidence", false, true, StatusUnknown, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				svc, _ := newWorkerTestService(t)
+				svc.SetDarkPawnsAdapter(&fakeShopAdapter{
+					charName: "scout",
+					connectFn: func(ctx context.Context) (DarkPawnsSession, error) {
+						sess := &fakeShopSession{}
+						sess.shopFn = func(ctx context.Context, beforeBuy func() error) (DarkPawnsShopResult, error) {
+							sess.setPreBuyEvidence(DarkPawnsShopDecisionEvidence{
+								ModelInvoked: tc.modelInvoked,
+								ModelID:      "local-pending-model",
+								ParsedKey:    ActionBuyBread,
+							})
+							if err := beforeBuy(); err != nil {
+								return DarkPawnsShopResult{Status: StatusBlocked, Reason: "before_buy_hook_failed", ModelInvoked: tc.modelInvoked}, err
+							}
+							return verifiedResult(20, 3), nil
+						}
+						return sess, nil
+					},
+				})
+				svc.afterShopPurchasePending = func(ctx context.Context, runID, claimID string) error {
+					return errors.New("simulated crash right after purchase_pending")
+				}
+
+				s, _ := svc.SessionStart(ctx, SessionStartRequest{RequestID: "pp-s-" + tc.name, CharacterID: "scout"})
+				_, _ = svc.SessionShop(ctx, SessionShopRequest{SessionID: s.SessionID, RequestID: "pp-q-" + tc.name, ExpectedRevision: bgIntPtr(1)})
+				if _, err := svc.DrainBackground(ctx); err == nil {
+					t.Fatalf("expected simulated crash error")
+				}
+
+				att, err := svc.SessionAttach(ctx, SessionAttachRequest{SessionID: s.SessionID})
+				if err != nil || att.Run == nil {
+					t.Fatalf("SessionAttach: err=%v snap=%+v", err, att)
+				}
+				if tc.doStop {
+					stopped, err := svc.SessionStop(ctx, SessionControlRequest{
+						SessionID:        s.SessionID,
+						RequestID:        "pp-stop-" + tc.name,
+						ExpectedRevision: bgIntPtr(att.Revision),
+					})
+					if err != nil || stopped.Run == nil {
+						t.Fatalf("SessionStop: err=%v snap=%+v", err, stopped)
+					}
+					if stopped.Run.Status != tc.wantStatus || stopped.Run.Reason != ReasonSessionStoppedAfterPending || stopped.Run.Decisions != tc.wantDecisions {
+						t.Fatalf("case %s: got run=%+v, want status=%s decisions=%d", tc.name, stopped.Run, tc.wantStatus, tc.wantDecisions)
+					}
+					return
+				}
+				if att.Run.Status != tc.wantStatus || att.Run.Decisions != tc.wantDecisions {
+					t.Fatalf("case %s: got run=%+v, want status=%s decisions=%d", tc.name, att.Run, tc.wantStatus, tc.wantDecisions)
+				}
+			})
+		}
+	})
+
+	t.Run("stop_while_claimed_crashed_is_unknown_zero_decisions_but_live_worker_records_evidence", func(t *testing.T) {
+		ctx := context.Background()
+		svc, _ := newWorkerTestService(t)
+
+		inAfterModel := make(chan struct{})
+		releaseFence := make(chan struct{})
+		svc.SetDarkPawnsAdapter(&fakeShopAdapter{
+			charName: "scout",
+			connectFn: func(ctx context.Context) (DarkPawnsSession, error) {
+				sess := &fakeShopSession{}
+				sess.shopFn = func(ctx context.Context, beforeBuy func() error) (DarkPawnsShopResult, error) {
+					close(inAfterModel)
+					<-releaseFence
+					if err := beforeBuy(); err != nil {
+						return DarkPawnsShopResult{
+							Status:       StatusBlocked,
+							Reason:       "before_buy_hook_failed",
+							BuySent:      false,
+							ModelInvoked: true,
+							ModelID:      "local-stop-fence-model",
+							Commands:     []string{"look", "list", "look"},
+						}, err
+					}
+					return verifiedResult(20, 3), nil
+				}
+				return sess, nil
+			},
+		})
+
+		s, _ := svc.SessionStart(ctx, SessionStartRequest{RequestID: "cs-s1", CharacterID: "scout"})
+		_, _ = svc.SessionShop(ctx, SessionShopRequest{SessionID: s.SessionID, RequestID: "cs-q1", ExpectedRevision: bgIntPtr(1)})
+
+		done := make(chan WorkerDrainStats, 1)
+		go func() {
+			st, _ := svc.DrainBackground(ctx)
+			done <- st
+		}()
+
+		<-inAfterModel
+		att, err := svc.SessionAttach(ctx, SessionAttachRequest{SessionID: s.SessionID})
+		if err != nil {
+			t.Fatalf("SessionAttach: %v", err)
+		}
+		stopped, err := svc.SessionStop(ctx, SessionControlRequest{
+			SessionID:        s.SessionID,
+			RequestID:        "cs-stop",
+			ExpectedRevision: bgIntPtr(att.Revision),
+		})
+		if err != nil || stopped.Run == nil {
+			t.Fatalf("SessionStop while claimed: err=%v snap=%+v", err, stopped)
+		}
+		// While claim is still unresolved in-flight, decisions remains 0 (unavoidable unknown until resolved).
+		if stopped.Run.Status != StatusUnknown || stopped.Run.Reason != ReasonSessionStoppedInFlight || stopped.Run.Decisions != 0 {
+			t.Fatalf("expected temporary unknown/session_stopped_in_flight with decisions=0, got %+v", stopped.Run)
+		}
+
+		close(releaseFence)
+		stats := <-done
+		if stats.ShopBlocked != 1 {
+			t.Fatalf("expected live worker to finalize blocked, got stats=%+v", stats)
+		}
+		finalAtt, err := svc.SessionAttach(ctx, SessionAttachRequest{SessionID: s.SessionID})
+		if err != nil || finalAtt.Run == nil {
+			t.Fatalf("SessionAttach final: err=%v snap=%+v", err, finalAtt)
+		}
+		if finalAtt.Status != SessionStatusStopped || finalAtt.Run.Status != StatusBlocked || finalAtt.Run.Reason != ReasonSessionStopped || finalAtt.Run.Commands != 0 || finalAtt.Run.Decisions != 1 {
+			t.Fatalf("expected live worker to record blocked/session_stopped with decisions=1 commands=0, got %+v", finalAtt)
+		}
+	})
 }

@@ -81,6 +81,10 @@ func (w *workerSession) SetBeforeBuy(fn func() error) {
 	w.sess.SetBeforeBuy(fn)
 }
 
+func (w *workerSession) PreBuyDecisionEvidence() harness.DarkPawnsShopDecisionEvidence {
+	return w.sess.preBuyDecisionEvidence()
+}
+
 func (w *workerSession) Shop(ctx context.Context) (harness.DarkPawnsShopResult, error) {
 	res, err := w.sess.Shop(ctx)
 	return toHarnessShopResult(res), err
@@ -113,6 +117,7 @@ func toHarnessShopResult(res Result) harness.DarkPawnsShopResult {
 		RoomAfter:        res.RoomAfter,
 		RoomAfterKnown:   res.RoomAfterKnown,
 		BuySent:          res.BuySent,
+		ModelInvoked:     res.ModelInvoked,
 		ModelID:          res.ModelID,
 		ParsedKey:        res.ParsedKey,
 		PromptDigest:     res.PromptDigest,
