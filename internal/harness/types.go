@@ -128,7 +128,7 @@ type AssignRequest struct {
 	CharacterID  string `json:"character_id" jsonschema:"Character identifier"`
 	Objective    string `json:"objective" jsonschema:"Objective to execute (only 'buy bread' is supported)"`
 	MaxDecisions *int   `json:"max_decisions,omitempty" jsonschema:"Maximum decision budget (defaults to 3)"`
-	Policy       string `json:"policy,omitempty" jsonschema:"Policy mode: 'fixture' (default deterministic) or 'model' (opt-in local inference)"`
+	Policy       string `json:"policy,omitempty" jsonschema:"Policy mode: 'fixture' (default deterministic) or 'model' (local) or 'gemini' (remote)"`
 }
 
 // ObserveRequest fetches the current persisted state of a run.

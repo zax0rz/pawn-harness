@@ -54,7 +54,7 @@ type Session struct {
 	modelTimeout      time.Duration
 	waitMS            int
 	loadModelConfig   modelLoaderFunc
-	invokeLocalModel  modelInvokerFunc
+	invokeModel       modelInvokerFunc
 }
 
 // Connect validates Dark Pawns environment configuration, spawns the configured MCP
@@ -142,15 +142,26 @@ func connectWithCaller(ctx context.Context, caller toolCaller) (*Session, error)
 }
 
 func newSession(caller toolCaller) *Session {
-	return &Session{
+	sess := &Session{
 		caller:            caller,
 		callTimeout:       defaultCallTimeout,
 		disconnectTimeout: defaultDisconnectTimeout,
 		modelTimeout:      defaultModelTimeout,
 		waitMS:            defaultSendWaitMS,
 		loadModelConfig:   harness.LoadModelConfig,
-		invokeLocalModel:  harness.InvokeLocalModel,
+		invokeModel:       harness.InvokeLocalModel,
 	}
+	switch os.Getenv("PAWN_DP_PROVIDER") {
+	case "", harness.PolicyModel:
+	case harness.PolicyGemini:
+		sess.loadModelConfig = func() (harness.ModelConfig, error) { return harness.LoadPolicyConfig(harness.PolicyGemini) }
+		sess.invokeModel = harness.InvokeGemini
+	default:
+		sess.loadModelConfig = func() (harness.ModelConfig, error) {
+			return harness.ModelConfig{}, harness.InvalidError("unsupported player provider")
+		}
+	}
+	return sess
 }
 
 // SetBeforeBuy registers the durable intent acknowledgement hook invoked immediately
@@ -301,7 +312,8 @@ func (s *Session) runShop(ctx context.Context, checkInitialRoom bool, expectedRo
 		BreadPrice: res.Price,
 	}
 
-	attempt, invErr := s.invokeLocalModel(ctx, modelCfg, 1, shopState, s.modelTimeout)
+	attempt, invErr := s.invokeModel(ctx, modelCfg, 1, shopState, s.modelTimeout)
+	res.Choice = attempt.Choice
 	res.ModelID = attempt.ModelID
 	res.PromptDigest = attempt.PromptDigest
 	res.Raw = sanitizeModelRaw(attempt.Raw)
