@@ -349,3 +349,64 @@ func TestCLISessionLifecycleAndExitCodes(t *testing.T) {
 		t.Fatalf("unexpected session.events: code=%d out=%s", code, out)
 	}
 }
+
+func TestCLIBackgroundCapabilitiesAndAssignContract(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cli-bg.db")
+	svc := harness.NewService(dbPath)
+	defer func() { _ = svc.Close() }()
+
+	// capabilities advertises background.v1 additively.
+	code, out, _ := runCLI(t, svc, []string{"capabilities", "--json"}, `{}`)
+	if code != 0 || !strings.Contains(out, `"background.v1"`) {
+		t.Fatalf("capabilities missing background.v1: code=%d out=%s", code, out)
+	}
+
+	// Start a session.
+	code, out, _ = runCLI(t, svc, []string{"session.start", "--json"}, `{"request_id":"cbg-s1","character_id":"scout"}`)
+	if code != 0 {
+		t.Fatalf("session.start code=%d out=%s", code, out)
+	}
+	var sess harness.SessionSnapshot
+	if err := json.Unmarshal([]byte(out), &sess); err != nil {
+		t.Fatalf("unmarshal start: %v", err)
+	}
+
+	// Invalid background payloads -> exit 2 invalid.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"missing_gold", `{"request_id":"cbg-e1","character_id":"scout","objective":"buy bread","session_id":"` + sess.SessionID + `","expected_session_revision":1,"background":{}}`},
+		{"neg_gold", `{"request_id":"cbg-e2","character_id":"scout","objective":"buy bread","session_id":"` + sess.SessionID + `","expected_session_revision":1,"background":{"fixture_gold":-1}}`},
+		{"over_gold", `{"request_id":"cbg-e3","character_id":"scout","objective":"buy bread","session_id":"` + sess.SessionID + `","expected_session_revision":1,"background":{"fixture_gold":1000001}}`},
+		{"float_gold", `{"request_id":"cbg-e4","character_id":"scout","objective":"buy bread","session_id":"` + sess.SessionID + `","expected_session_revision":1,"background":{"fixture_gold":5.5}}`},
+		{"unknown_bg_field", `{"request_id":"cbg-e5","character_id":"scout","objective":"buy bread","session_id":"` + sess.SessionID + `","expected_session_revision":1,"background":{"fixture_gold":5,"extra":1}}`},
+		{"standalone", `{"request_id":"cbg-e6","character_id":"scout","objective":"buy bread","background":{"fixture_gold":5}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, _ := runCLI(t, svc, []string{"assign", "--json"}, tc.body)
+			if code != 2 || !strings.Contains(out, `"invalid"`) {
+				t.Fatalf("case %s: code=%d out=%s, want exit 2 invalid", tc.name, code, out)
+			}
+		})
+	}
+
+	// Model policy with background -> exit 3 denied.
+	code, out, _ = runCLI(t, svc, []string{"assign", "--json"}, `{"request_id":"cbg-model","character_id":"scout","objective":"buy bread","policy":"model","session_id":"`+sess.SessionID+`","expected_session_revision":1,"background":{"fixture_gold":5}}`)
+	if code != 3 || !strings.Contains(out, `"denied"`) {
+		t.Fatalf("model background: code=%d out=%s, want exit 3 denied", code, out)
+	}
+
+	// Valid background assign with fixture_gold=5 -> blocked unknown_gold (not run inline).
+	code, out, _ = runCLI(t, svc, []string{"assign", "--json"}, `{"request_id":"cbg-a1","character_id":"scout","objective":"buy bread","session_id":"`+sess.SessionID+`","expected_session_revision":1,"background":{"fixture_gold":5}}`)
+	if code != 0 {
+		t.Fatalf("assign bg code=%d out=%s", code, out)
+	}
+	var run harness.RunState
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatalf("unmarshal assign: %v", err)
+	}
+	if run.Status != harness.StatusBlocked || run.Reason != harness.ReasonUnknownGold || run.Commands != 0 || run.Decisions != 1 {
+		t.Fatalf("unexpected assign bg state: %+v", run)
+	}
+}

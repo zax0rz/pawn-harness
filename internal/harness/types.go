@@ -3,10 +3,11 @@ package harness
 import "time"
 
 const (
-	SchemaVersion  = 1
-	SessionVersion = "sessions.v1"
-	FixtureName    = "synthetic_shop"
-	FixtureMode    = "offline_synthetic"
+	SchemaVersion     = 1
+	SessionVersion    = "sessions.v1"
+	BackgroundVersion = "background.v1"
+	FixtureName       = "synthetic_shop"
+	FixtureMode       = "offline_synthetic"
 
 	PolicyFixture = "fixture"
 	PolicyModel   = "model"
@@ -18,6 +19,8 @@ const (
 	DefaultMaxDecisions  = 3
 	MinMaxDecisions      = 1
 	MaxMaxDecisions      = 10
+	MinBackgroundGold    = 0
+	MaxBackgroundGold    = 1000000
 	DefaultEventsLimit   = 100
 	MaxEventsPerRead     = 100
 	DefaultSessionsLimit = 50
@@ -65,6 +68,7 @@ const (
 
 const (
 	ActorSupervisor = "supervisor"
+	ActorWorker     = "worker"
 	ActorHarness    = "harness"
 	ActorPolicy     = "policy"
 	ActorModel      = "model"
@@ -74,6 +78,7 @@ const (
 
 const (
 	OriginSupervisor = "supervisor"
+	OriginWorker     = "worker"
 	OriginModel      = "model"
 	OriginGuard      = "guard"
 	OriginOutcome    = "outcome"
@@ -82,6 +87,7 @@ const (
 const (
 	EventRunAssigned        = "run.assigned"
 	EventSupervisorObserved = "supervisor.observed"
+	EventWorkerObservation  = "worker.observation"
 	EventModelAttempt       = "model.attempt"
 	EventDecisionMade       = "decision.made"
 	EventGuardWithheld      = "guard.withheld"
@@ -139,33 +145,53 @@ type SessionCapabilities struct {
 	MaxSessionIDLength int      `json:"max_session_id_length"`
 }
 
-// CapabilitiesResult describes supported operations, offline fixture metadata, policies, sessions, and limits.
+// BackgroundCapabilities advertises additive local background worker support (background.v1).
+type BackgroundCapabilities struct {
+	Version         string   `json:"version"`
+	Profile         string   `json:"profile"`
+	OptInOnly       bool     `json:"opt_in_only"`
+	SessionBound    bool     `json:"session_bound"`
+	AllowedPolicies []string `json:"allowed_policies"`
+	MinFixtureGold  int      `json:"min_fixture_gold"`
+	MaxFixtureGold  int      `json:"max_fixture_gold"`
+}
+
+// CapabilitiesResult describes supported operations, offline fixture metadata, policies, sessions, background execution, and limits.
 type CapabilitiesResult struct {
-	SchemaVersion       int                 `json:"schema_version"`
-	Fixture             string              `json:"fixture"`
-	Mode                string              `json:"mode"`
-	Deterministic       bool                `json:"deterministic"`
-	OfflineOnly         bool                `json:"offline_only"`
-	DefaultPolicy       string              `json:"default_policy"`
-	SupportedPolicies   []string            `json:"supported_policies"`
-	ModelPolicy         ModelCapabilities   `json:"model_policy"`
-	Sessions            SessionCapabilities `json:"sessions"`
-	Operations          []string            `json:"operations"`
-	SupportedObjectives []string            `json:"supported_objectives"`
-	Limits              Limits              `json:"limits"`
+	SchemaVersion       int                    `json:"schema_version"`
+	Fixture             string                 `json:"fixture"`
+	Mode                string                 `json:"mode"`
+	Deterministic       bool                   `json:"deterministic"`
+	OfflineOnly         bool                   `json:"offline_only"`
+	DefaultPolicy       string                 `json:"default_policy"`
+	SupportedPolicies   []string               `json:"supported_policies"`
+	ModelPolicy         ModelCapabilities      `json:"model_policy"`
+	Sessions            SessionCapabilities    `json:"sessions"`
+	Background          BackgroundCapabilities `json:"background"`
+	Operations          []string               `json:"operations"`
+	SupportedObjectives []string               `json:"supported_objectives"`
+	Limits              Limits                 `json:"limits"`
+}
+
+// BackgroundConfig opts a session-bound deterministic fixture assignment into a single
+// delayed synthetic shop gold observation processed by pawn-worker.
+type BackgroundConfig struct {
+	FixtureGold *int `json:"fixture_gold" jsonschema:"Delayed synthetic shop gold observation (0 to 1000000)"`
 }
 
 // AssignRequest starts a new synthetic shop run using the default deterministic fixture
 // or the opt-in local model policy. Optional session_id and expected_session_revision bind
-// the run to an idle durable session (deterministic fixture policy only).
+// the run to an idle durable session (deterministic fixture policy only). Optional background
+// configures a single delayed synthetic shop observation for session-bound fixture runs.
 type AssignRequest struct {
-	RequestID               string `json:"request_id" jsonschema:"Idempotency key for this assign request"`
-	CharacterID             string `json:"character_id" jsonschema:"Character identifier"`
-	Objective               string `json:"objective" jsonschema:"Objective to execute (only 'buy bread' is supported)"`
-	MaxDecisions            *int   `json:"max_decisions,omitempty" jsonschema:"Maximum decision budget (defaults to 3)"`
-	Policy                  string `json:"policy,omitempty" jsonschema:"Policy mode: 'fixture' (default deterministic) or 'model' (local) or 'gemini' (remote); session assignments require 'fixture'"`
-	SessionID               string `json:"session_id,omitempty" jsonschema:"Optional durable session identifier to bind this assignment to"`
-	ExpectedSessionRevision *int   `json:"expected_session_revision,omitempty" jsonschema:"Expected current session revision (required when session_id is set)"`
+	RequestID               string            `json:"request_id" jsonschema:"Idempotency key for this assign request"`
+	CharacterID             string            `json:"character_id" jsonschema:"Character identifier"`
+	Objective               string            `json:"objective" jsonschema:"Objective to execute (only 'buy bread' is supported)"`
+	MaxDecisions            *int              `json:"max_decisions,omitempty" jsonschema:"Maximum decision budget (defaults to 3)"`
+	Policy                  string            `json:"policy,omitempty" jsonschema:"Policy mode: 'fixture' (default deterministic) or 'model' (local) or 'gemini' (remote); session assignments require 'fixture'"`
+	SessionID               string            `json:"session_id,omitempty" jsonschema:"Optional durable session identifier to bind this assignment to"`
+	ExpectedSessionRevision *int              `json:"expected_session_revision,omitempty" jsonschema:"Expected current session revision (required when session_id is set)"`
+	Background              *BackgroundConfig `json:"background,omitempty" jsonschema:"Optional delayed synthetic shop observation for session-bound fixture runs"`
 }
 
 // ObserveRequest fetches the current persisted state of a run.
