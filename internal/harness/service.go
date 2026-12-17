@@ -73,18 +73,42 @@ func (s *Service) ensureStore(ctx context.Context) (*Store, error) {
 	return s.store, nil
 }
 
-// Capabilities reports static offline capabilities, fixture name, opt-in local model policy availability, and operational limits.
+// Capabilities reports static offline capabilities, fixture name, opt-in local model policy availability,
+// additive sessions.v1 metadata, and operational limits.
 func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (CapabilitiesResult, error) {
+	sessionOps := []string{
+		"session.start",
+		"session.list",
+		"session.attach",
+		"session.events",
+		"session.pause",
+		"session.resume",
+		"session.stop",
+	}
 	return CapabilitiesResult{
-		SchemaVersion:       SchemaVersion,
-		Fixture:             FixtureName,
-		Mode:                FixtureMode,
-		Deterministic:       true,
-		OfflineOnly:         true,
-		DefaultPolicy:       PolicyFixture,
-		SupportedPolicies:   []string{PolicyFixture, PolicyModel},
-		ModelPolicy:         modelCapabilitiesFromEnv(s.effectiveModelTimeout()),
-		Operations:          []string{"capabilities", "assign", "observe", "intervene", "review", "events"},
+		SchemaVersion:     SchemaVersion,
+		Fixture:           FixtureName,
+		Mode:              FixtureMode,
+		Deterministic:     true,
+		OfflineOnly:       true,
+		DefaultPolicy:     PolicyFixture,
+		SupportedPolicies: []string{PolicyFixture, PolicyModel},
+		ModelPolicy:       modelCapabilitiesFromEnv(s.effectiveModelTimeout()),
+		Sessions: SessionCapabilities{
+			Version:            SessionVersion,
+			Profile:            FixtureName,
+			Operations:         sessionOps,
+			AllowedPolicies:    []string{PolicyFixture},
+			Statuses:           []string{SessionStatusIdle, SessionStatusActive, SessionStatusPaused, SessionStatusStopped},
+			DefaultListLimit:   DefaultSessionsLimit,
+			MaxListLimit:       MaxSessionsPerRead,
+			MaxEventsPerRead:   MaxEventsPerRead,
+			MaxSessionIDLength: MaxSessionIDLength,
+		},
+		Operations: append(
+			[]string{"capabilities", "assign", "observe", "intervene", "review", "events"},
+			sessionOps...,
+		),
 		SupportedObjectives: []string{ObjectiveBuyBread},
 		Limits: Limits{
 			DefaultMaxDecisions:  DefaultMaxDecisions,
@@ -133,28 +157,58 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		maxDecisions = *req.MaxDecisions
 	}
 
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID != "" && req.ExpectedSessionRevision == nil {
+		return RunState{}, InvalidError("expected_session_revision is required when session_id is set")
+	}
+	if sessionID == "" && req.ExpectedSessionRevision != nil {
+		return RunState{}, InvalidError("session_id is required when expected_session_revision is set")
+	}
+	var expectedSessionRev int
+	if sessionID != "" {
+		if len(sessionID) > MaxSessionIDLength {
+			return RunState{}, InvalidError("session_id exceeds length limit")
+		}
+		if *req.ExpectedSessionRevision < 1 {
+			return RunState{}, InvalidError("expected_session_revision must be >= 1")
+		}
+		expectedSessionRev = *req.ExpectedSessionRevision
+		if policy != PolicyFixture {
+			return RunState{}, DeniedError("session assignments only allow the deterministic fixture policy")
+		}
+	}
+
 	store, err := s.ensureStore(ctx)
 	if err != nil {
 		return RunState{}, err
 	}
 
-	// Preserve exact v1 canonical hash for default fixture requests so upgraded DB retries match.
+	// Preserve exact v1 canonical hash for default fixture standalone requests so upgraded DB retries match.
 	hashPolicy := ""
 	if policy != PolicyFixture {
 		hashPolicy = policy
 	}
+	var hashExpectedSessionRev *int
+	if sessionID != "" {
+		v := expectedSessionRev
+		hashExpectedSessionRev = &v
+	}
 	reqHash := hashCanonical(struct {
-		Operation    string `json:"operation"`
-		CharacterID  string `json:"character_id"`
-		Objective    string `json:"objective"`
-		MaxDecisions int    `json:"max_decisions"`
-		Policy       string `json:"policy,omitempty"`
+		Operation               string `json:"operation"`
+		CharacterID             string `json:"character_id"`
+		Objective               string `json:"objective"`
+		MaxDecisions            int    `json:"max_decisions"`
+		Policy                  string `json:"policy,omitempty"`
+		SessionID               string `json:"session_id,omitempty"`
+		ExpectedSessionRevision *int   `json:"expected_session_revision,omitempty"`
 	}{
-		Operation:    "assign",
-		CharacterID:  charID,
-		Objective:    objective,
-		MaxDecisions: maxDecisions,
-		Policy:       hashPolicy,
+		Operation:               "assign",
+		CharacterID:             charID,
+		Objective:               objective,
+		MaxDecisions:            maxDecisions,
+		Policy:                  hashPolicy,
+		SessionID:               sessionID,
+		ExpectedSessionRevision: hashExpectedSessionRev,
 	})
 
 	var result RunState
@@ -174,6 +228,36 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 				return nil
 			}
 			return ConflictError("conflicting reuse of request_id")
+		}
+
+		var sess *sessionRecord
+		if sessionID != "" {
+			sess, err = getSession(ctx, conn, sessionID)
+			if err != nil {
+				return err
+			}
+			if sess == nil {
+				return InvalidError("session not found")
+			}
+			if sess.CharacterID != charID {
+				return ConflictError("character_id does not match session")
+			}
+			if sess.Status == SessionStatusStopped {
+				return ConflictError("session is stopped")
+			}
+			if sess.Status != SessionStatusIdle {
+				return ConflictError("session is not idle")
+			}
+			if sess.Revision != expectedSessionRev {
+				return ConflictError("stale expected_session_revision")
+			}
+			hasActiveRun, err := hasNonterminalRunForSession(ctx, conn, sessionID)
+			if err != nil {
+				return err
+			}
+			if hasActiveRun {
+				return ConflictError("session already has an active run")
+			}
 		}
 
 		var modelID string
@@ -217,6 +301,9 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		if modelID != "" {
 			assignData["model_id"] = modelID
 		}
+		if sessionID != "" {
+			assignData["session_id"] = sessionID
+		}
 		pending := []PendingEvent{
 			{
 				Type:    EventRunAssigned,
@@ -235,11 +322,42 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 		}
 		pending = append(pending, step.Events...)
 
-		if err := insertRun(ctx, conn, run, now); err != nil {
+		if err := insertRunWithSession(ctx, conn, run, sessionID, now); err != nil {
 			return err
 		}
 		if err := insertEvents(ctx, conn, run.RunID, run.Revision, 0, pending, now); err != nil {
 			return err
+		}
+
+		if sessionID != "" {
+			lastSessSeq, err := getLastSessionEventSeq(ctx, conn, sessionID)
+			if err != nil {
+				return err
+			}
+			newSessRev := sess.Revision + 1
+			newSessStatus := SessionStatusActive
+			sessPending := mirrorRunEvents(run.RunID, run.Revision, 0, pending)
+			if isRunTerminal(run.Status) {
+				newSessStatus = SessionStatusIdle
+				sessPending = append(sessPending, pendingSessionEvent{
+					RunID:   run.RunID,
+					Type:    EventSessionIdle,
+					Actor:   ActorHarness,
+					Summary: "session returned to idle",
+					Data: map[string]any{
+						"previous_status": SessionStatusActive,
+						"status":          SessionStatusIdle,
+						"run_id":          run.RunID,
+						"run_status":      run.Status,
+					},
+				})
+			}
+			if err := updateSession(ctx, conn, sessionID, newSessStatus, newSessRev, run.RunID, sess.Revision, now); err != nil {
+				return err
+			}
+			if _, err := insertSessionEvents(ctx, conn, sessionID, newSessRev, lastSessSeq, sessPending, now); err != nil {
+				return err
+			}
 		}
 
 		respBytes, err := json.Marshal(run)
@@ -363,9 +481,21 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 			return ConflictError("conflicting reuse of request_id")
 		}
 
-		run, err := getRun(ctx, conn, runID)
+		run, sessionID, err := getRunWithSession(ctx, conn, runID)
 		if err != nil {
 			return err
+		}
+		if run == nil {
+			return InvalidError("run not found")
+		}
+		if sessionID != "" {
+			sess, err := getSession(ctx, conn, sessionID)
+			if err != nil {
+				return err
+			}
+			if err := validateSessionForIntervene(sess, run.RunID); err != nil {
+				return err
+			}
 		}
 		if err := validateInterveneRun(run, expectedRev); err != nil {
 			return err
@@ -425,9 +555,21 @@ func (s *Service) Intervene(ctx context.Context, req InterveneRequest) (RunState
 			return ConflictError("conflicting reuse of request_id")
 		}
 
-		run, err := getRun(ctx, conn, runID)
+		run, sessionID, err := getRunWithSession(ctx, conn, runID)
 		if err != nil {
 			return err
+		}
+		if run == nil {
+			return InvalidError("run not found")
+		}
+		if sessionID != "" {
+			sess, err := getSession(ctx, conn, sessionID)
+			if err != nil {
+				return err
+			}
+			if err := validateSessionForIntervene(sess, run.RunID); err != nil {
+				return err
+			}
 		}
 		if err := validateInterveneRun(run, expectedRev); err != nil {
 			return err
@@ -514,9 +656,22 @@ func (s *Service) interveneFixture(ctx context.Context, store *Store, runID, req
 			return ConflictError("conflicting reuse of request_id")
 		}
 
-		run, err := getRun(ctx, conn, runID)
+		run, sessionID, err := getRunWithSession(ctx, conn, runID)
 		if err != nil {
 			return err
+		}
+		if run == nil {
+			return InvalidError("run not found")
+		}
+		var sess *sessionRecord
+		if sessionID != "" {
+			sess, err = getSession(ctx, conn, sessionID)
+			if err != nil {
+				return err
+			}
+			if err := validateSessionForIntervene(sess, run.RunID); err != nil {
+				return err
+			}
 		}
 		if err := validateInterveneRun(run, expectedRev); err != nil {
 			return err
@@ -557,6 +712,37 @@ func (s *Service) interveneFixture(ctx context.Context, store *Store, runID, req
 			return err
 		}
 
+		if sessionID != "" {
+			lastSessSeq, err := getLastSessionEventSeq(ctx, conn, sessionID)
+			if err != nil {
+				return err
+			}
+			newSessRev := sess.Revision + 1
+			newSessStatus := sess.Status
+			sessPending := mirrorRunEvents(run.RunID, run.Revision, lastSeq, pending)
+			if isRunTerminal(run.Status) {
+				newSessStatus = SessionStatusIdle
+				sessPending = append(sessPending, pendingSessionEvent{
+					RunID:   run.RunID,
+					Type:    EventSessionIdle,
+					Actor:   ActorHarness,
+					Summary: "session returned to idle",
+					Data: map[string]any{
+						"previous_status": sess.Status,
+						"status":          SessionStatusIdle,
+						"run_id":          run.RunID,
+						"run_status":      run.Status,
+					},
+				})
+			}
+			if err := updateSession(ctx, conn, sessionID, newSessStatus, newSessRev, run.RunID, sess.Revision, now); err != nil {
+				return err
+			}
+			if _, err := insertSessionEvents(ctx, conn, sessionID, newSessRev, lastSessSeq, sessPending, now); err != nil {
+				return err
+			}
+		}
+
 		respBytes, err := json.Marshal(*run)
 		if err != nil {
 			return UnavailableError("storage unavailable")
@@ -583,6 +769,9 @@ func (s *Service) interveneFixture(ctx context.Context, store *Store, runID, req
 func validateInterveneRun(run *RunState, expectedRev int) error {
 	if run == nil {
 		return InvalidError("run not found")
+	}
+	if run.Status == StatusCancelled {
+		return ConflictError("run is cancelled")
 	}
 	if run.Status == StatusSucceeded || run.Status == StatusExhausted {
 		return ConflictError("run is already completed")

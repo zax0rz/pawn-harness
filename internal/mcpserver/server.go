@@ -53,6 +53,41 @@ func New(svc *harness.Service, logOut io.Writer) *mcp.Server {
 		Description: "Read persisted trace events after a strictly increasing sequence cursor.",
 	}, svc.Events)
 
+	registerTool(server, &mcp.Tool{
+		Name:        "session.start",
+		Description: "Start a local durable session for a character in the deterministic synthetic fixture.",
+	}, svc.SessionStart)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "session.list",
+		Description: "List persisted durable sessions (including stopped) with bounded pagination.",
+	}, svc.SessionList)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "session.attach",
+		Description: "Fetch a consistent persisted snapshot for a durable session.",
+	}, svc.SessionAttach)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "session.events",
+		Description: "Read strictly ascending per-session events across runs after a cursor.",
+	}, svc.SessionEvents)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "session.pause",
+		Description: "Pause an active durable session, blocking mutations until resumed.",
+	}, svc.SessionPause)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "session.resume",
+		Description: "Resume a paused durable session without issuing any new fixture commands.",
+	}, svc.SessionResume)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "session.stop",
+		Description: "Stop an idle, active, or paused durable session and cancel any pending work.",
+	}, svc.SessionStop)
+
 	return server
 }
 

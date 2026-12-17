@@ -64,7 +64,7 @@ func TestMCPToolsMatchServiceSchemaAndSemantics(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "mcp.db")
 	session, _ := connectTestMCP(t, dbPath)
 
-	// Verify exact 6 registered tools.
+	// Verify exact 13 registered tools (6 run operations + 7 session operations).
 	listRes, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
@@ -74,7 +74,11 @@ func TestMCPToolsMatchServiceSchemaAndSemantics(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	wantNames := []string{"assign", "capabilities", "events", "intervene", "observe", "review"}
+	wantNames := []string{
+		"assign", "capabilities", "events", "intervene", "observe", "review",
+		"session.attach", "session.events", "session.list", "session.pause",
+		"session.resume", "session.start", "session.stop",
+	}
 	if !reflect.DeepEqual(names, wantNames) {
 		t.Fatalf("MCP tool names = %v, want %v", names, wantNames)
 	}
@@ -307,5 +311,189 @@ func TestMCPModelPolicySchemaAndLifecycle(t *testing.T) {
 	revJSON, _ := json.Marshal(rev)
 	if !strings.Contains(string(revJSON), `"model.attempt"`) || strings.Contains(string(revJSON), "127.0.0.1") {
 		t.Fatalf("unexpected review trace: %s", revJSON)
+	}
+}
+
+func TestMCPSessionToolsLifecycleAndErrors(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "mcp-sessions.db")
+	session, _ := connectTestMCP(t, dbPath)
+
+	// capabilities advertises sessions.v1
+	capRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatalf("call capabilities: %v", err)
+	}
+	caps := decodeToolResult[harness.CapabilitiesResult](t, capRes)
+	if caps.Sessions.Version != "sessions.v1" {
+		t.Fatalf("expected sessions.v1, got %+v", caps.Sessions)
+	}
+
+	// session.start
+	startRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session.start",
+		Arguments: map[string]any{"request_id": "ms-1", "character_id": "scout"},
+	})
+	if err != nil {
+		t.Fatalf("call session.start: %v", err)
+	}
+	started := decodeToolResult[harness.SessionSnapshot](t, startRes)
+	if started.Status != harness.SessionStatusIdle || started.Revision != 1 || started.Cursor != 1 {
+		t.Fatalf("unexpected start snapshot: %+v", started)
+	}
+
+	// session-bound assign with model policy -> IsError denied
+	deniedRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "assign",
+		Arguments: map[string]any{
+			"request_id":                "ms-denied",
+			"character_id":              "scout",
+			"objective":                 "buy bread",
+			"policy":                    "model",
+			"session_id":                started.SessionID,
+			"expected_session_revision": 1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("call assign denied: %v", err)
+	}
+	if !deniedRes.IsError || !strings.Contains(deniedRes.Content[0].(*mcp.TextContent).Text, `"denied"`) {
+		t.Fatalf("expected denied error for session model policy, got %+v", deniedRes)
+	}
+
+	// session-bound assign -> RunState
+	assignRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "assign",
+		Arguments: map[string]any{
+			"request_id":                "ms-a1",
+			"character_id":              "scout",
+			"objective":                 "buy bread",
+			"session_id":                started.SessionID,
+			"expected_session_revision": 1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("call assign: %v", err)
+	}
+	run1 := decodeToolResult[harness.RunState](t, assignRes)
+	if run1.Status != harness.StatusBlocked || run1.Commands != 0 {
+		t.Fatalf("unexpected run1: %+v", run1)
+	}
+
+	// session.pause
+	pauseRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "session.pause",
+		Arguments: map[string]any{
+			"session_id":        started.SessionID,
+			"request_id":        "ms-p1",
+			"expected_revision": 2,
+		},
+	})
+	if err != nil {
+		t.Fatalf("call session.pause: %v", err)
+	}
+	paused := decodeToolResult[harness.SessionSnapshot](t, pauseRes)
+	if paused.Status != harness.SessionStatusPaused || paused.Revision != 3 {
+		t.Fatalf("unexpected paused snapshot: %+v", paused)
+	}
+
+	// intervene while paused -> IsError conflict
+	blockedInt, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "intervene",
+		Arguments: map[string]any{
+			"run_id":            run1.RunID,
+			"request_id":        "ms-int-paused",
+			"expected_revision": 1,
+			"gold":              5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("call intervene paused: %v", err)
+	}
+	if !blockedInt.IsError || !strings.Contains(blockedInt.Content[0].(*mcp.TextContent).Text, `"conflict"`) {
+		t.Fatalf("expected conflict error while paused, got %+v", blockedInt)
+	}
+
+	// session.resume -> active without new commands
+	resumeRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "session.resume",
+		Arguments: map[string]any{
+			"session_id":        started.SessionID,
+			"request_id":        "ms-r1",
+			"expected_revision": 3,
+		},
+	})
+	if err != nil {
+		t.Fatalf("call session.resume: %v", err)
+	}
+	resumed := decodeToolResult[harness.SessionSnapshot](t, resumeRes)
+	if resumed.Status != harness.SessionStatusActive || resumed.Run == nil || resumed.Run.Commands != 0 {
+		t.Fatalf("unexpected resumed snapshot: %+v", resumed)
+	}
+
+	// session.stop while active -> cancels pending run
+	stopRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "session.stop",
+		Arguments: map[string]any{
+			"session_id":        started.SessionID,
+			"request_id":        "ms-stop",
+			"expected_revision": 4,
+		},
+	})
+	if err != nil {
+		t.Fatalf("call session.stop: %v", err)
+	}
+	stopped := decodeToolResult[harness.SessionSnapshot](t, stopRes)
+	if stopped.Status != harness.SessionStatusStopped || stopped.Run == nil || stopped.Run.Status != harness.StatusCancelled {
+		t.Fatalf("unexpected stopped snapshot: %+v", stopped)
+	}
+
+	// session.attach and session.list and session.events on stopped session
+	attRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session.attach",
+		Arguments: map[string]any{"session_id": started.SessionID},
+	})
+	if err != nil {
+		t.Fatalf("call session.attach: %v", err)
+	}
+	att := decodeToolResult[harness.SessionSnapshot](t, attRes)
+	if !reflect.DeepEqual(att, stopped) {
+		t.Fatalf("attach mismatch: %+v vs %+v", att, stopped)
+	}
+
+	listRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session.list",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("call session.list: %v", err)
+	}
+	listed := decodeToolResult[harness.SessionListResult](t, listRes)
+	if len(listed.Sessions) != 1 || listed.Sessions[0].SessionID != started.SessionID {
+		t.Fatalf("unexpected list result: %+v", listed)
+	}
+
+	evRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session.events",
+		Arguments: map[string]any{"session_id": started.SessionID, "after": 0},
+	})
+	if err != nil {
+		t.Fatalf("call session.events: %v", err)
+	}
+	evs := decodeToolResult[harness.SessionEventsResult](t, evRes)
+	if len(evs.Events) == 0 || evs.NextCursor != stopped.Cursor {
+		t.Fatalf("unexpected session.events: %+v", evs)
+	}
+
+	// impossible future cursor -> IsError invalid
+	futRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session.events",
+		Arguments: map[string]any{"session_id": started.SessionID, "after": stopped.Cursor + 5},
+	})
+	if err != nil {
+		t.Fatalf("call session.events future: %v", err)
+	}
+	if !futRes.IsError || !strings.Contains(futRes.Content[0].(*mcp.TextContent).Text, `"invalid"`) {
+		t.Fatalf("expected invalid error for future cursor, got %+v", futRes)
 	}
 }

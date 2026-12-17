@@ -240,3 +240,112 @@ func TestCLIModelPolicyAndRejectsModelURLArgs(t *testing.T) {
 		t.Fatalf("unexpected model review output: code=%d out=%s", code, out)
 	}
 }
+
+func TestCLISessionLifecycleAndExitCodes(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cli-sessions.db")
+	svc := harness.NewService(dbPath)
+	defer func() { _ = svc.Close() }()
+
+	// capabilities advertises sessions.v1
+	code, out, _ := runCLI(t, svc, []string{"capabilities", "--json"}, `{}`)
+	if code != 0 || !strings.Contains(out, `"sessions.v1"`) {
+		t.Fatalf("capabilities missing sessions.v1: code=%d out=%s", code, out)
+	}
+
+	// session.start -> idle
+	code, out, _ = runCLI(t, svc, []string{"session.start", "--json"}, `{"request_id":"cs-1","character_id":"scout"}`)
+	if code != 0 {
+		t.Fatalf("session.start code=%d out=%s", code, out)
+	}
+	var started harness.SessionSnapshot
+	if err := json.Unmarshal([]byte(out), &started); err != nil {
+		t.Fatalf("unmarshal start: %v", err)
+	}
+	if started.Status != harness.SessionStatusIdle || started.Revision != 1 || started.Cursor != 1 {
+		t.Fatalf("unexpected start snapshot: %+v", started)
+	}
+
+	// session-bound assign with model policy -> exit 3 denied
+	code, out, _ = runCLI(t, svc, []string{"assign", "--json"}, `{"request_id":"cs-bad-pol","character_id":"scout","objective":"buy bread","policy":"model","session_id":"`+started.SessionID+`","expected_session_revision":1}`)
+	if code != 3 || !strings.Contains(out, `"denied"`) {
+		t.Fatalf("expected exit 3 denied for session model policy, got code=%d out=%s", code, out)
+	}
+
+	// session-bound assign -> RunState
+	code, out, _ = runCLI(t, svc, []string{"assign", "--json"}, `{"request_id":"cs-a1","character_id":"scout","objective":"buy bread","session_id":"`+started.SessionID+`","expected_session_revision":1}`)
+	if code != 0 {
+		t.Fatalf("session assign code=%d out=%s", code, out)
+	}
+	var run1 harness.RunState
+	if err := json.Unmarshal([]byte(out), &run1); err != nil {
+		t.Fatalf("unmarshal assign: %v", err)
+	}
+
+	// session.pause -> paused
+	code, out, _ = runCLI(t, svc, []string{"session.pause", "--json"}, `{"session_id":"`+started.SessionID+`","request_id":"cs-p1","expected_revision":2}`)
+	if code != 0 {
+		t.Fatalf("session.pause code=%d out=%s", code, out)
+	}
+
+	// intervene while paused -> exit 4 conflict
+	code, out, _ = runCLI(t, svc, []string{"intervene", "--json"}, `{"run_id":"`+run1.RunID+`","request_id":"cs-i-paused","expected_revision":1,"gold":5}`)
+	if code != 4 || !strings.Contains(out, `"conflict"`) {
+		t.Fatalf("expected exit 4 conflict on paused intervene, got code=%d out=%s", code, out)
+	}
+
+	// session.resume -> active
+	code, out, _ = runCLI(t, svc, []string{"session.resume", "--json"}, `{"session_id":"`+started.SessionID+`","request_id":"cs-r1","expected_revision":3}`)
+	if code != 0 {
+		t.Fatalf("session.resume code=%d out=%s", code, out)
+	}
+
+	// intervene -> succeeded, session returns to idle
+	code, out, _ = runCLI(t, svc, []string{"intervene", "--json"}, `{"run_id":"`+run1.RunID+`","request_id":"cs-i1","expected_revision":1,"gold":5}`)
+	if code != 0 {
+		t.Fatalf("intervene code=%d out=%s", code, out)
+	}
+
+	// session.attach -> idle with last run
+	code, out, _ = runCLI(t, svc, []string{"session.attach", "--json"}, `{"session_id":"`+started.SessionID+`"}`)
+	if code != 0 {
+		t.Fatalf("session.attach code=%d out=%s", code, out)
+	}
+	var attached harness.SessionSnapshot
+	if err := json.Unmarshal([]byte(out), &attached); err != nil {
+		t.Fatalf("unmarshal attach: %v", err)
+	}
+	if attached.Status != harness.SessionStatusIdle || attached.RunID != run1.RunID || attached.Run == nil || attached.Run.Status != harness.StatusSucceeded {
+		t.Fatalf("unexpected attached snapshot: %+v", attached)
+	}
+
+	// session.stop -> stopped
+	code, out, _ = runCLI(t, svc, []string{"session.stop", "--json"}, `{"session_id":"`+started.SessionID+`","request_id":"cs-stop","expected_revision":5}`)
+	if code != 0 {
+		t.Fatalf("session.stop code=%d out=%s", code, out)
+	}
+
+	// session.list {} -> includes stopped
+	code, out, _ = runCLI(t, svc, []string{"session.list", "--json"}, `{}`)
+	if code != 0 {
+		t.Fatalf("session.list code=%d out=%s", code, out)
+	}
+	var listed harness.SessionListResult
+	if err := json.Unmarshal([]byte(out), &listed); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if len(listed.Sessions) != 1 || listed.Sessions[0].Status != harness.SessionStatusStopped {
+		t.Fatalf("unexpected list result: %+v", listed)
+	}
+
+	// session.events -> future cursor exit 2 invalid
+	code, out, _ = runCLI(t, svc, []string{"session.events", "--json"}, `{"session_id":"`+started.SessionID+`","after":999}`)
+	if code != 2 || !strings.Contains(out, `"invalid"`) {
+		t.Fatalf("expected exit 2 for future cursor, got code=%d out=%s", code, out)
+	}
+
+	// session.events after=0 -> exit 0
+	code, out, _ = runCLI(t, svc, []string{"session.events", "--json"}, `{"session_id":"`+started.SessionID+`","after":0}`)
+	if code != 0 || !strings.Contains(out, `"session.started"`) || !strings.Contains(out, `"session.stopped"`) {
+		t.Fatalf("unexpected session.events: code=%d out=%s", code, out)
+	}
+}
