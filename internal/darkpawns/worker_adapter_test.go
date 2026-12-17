@@ -25,6 +25,8 @@ func TestNewWorkerAdapterFromEnvOptInAndValidation(t *testing.T) {
 		t.Setenv(EnvPort, "4000")
 		t.Setenv(harness.EnvModelURL, "http://127.0.0.1:18080/v1/chat/completions")
 		t.Setenv(harness.EnvModelID, "local-model-1")
+		t.Setenv(EnvProvider, "")
+		t.Setenv(harness.EnvGeminiKey, "")
 		// Explicitly ensure PAWN_DP_RUN is NOT required for SQLite worker path.
 		t.Setenv("PAWN_DP_RUN", "")
 	}
@@ -51,7 +53,14 @@ func TestNewWorkerAdapterFromEnvOptInAndValidation(t *testing.T) {
 		t.Fatalf("CharacterName() = %q, want Scout", adapter.CharacterName())
 	}
 
-	// Missing/invalid darkpawns or model env fails closed with sanitized errors (no secret/URL leaks).
+	// Explicit local provider "model" is also accepted.
+	t.Setenv(EnvProvider, harness.PolicyModel)
+	adapter, enabled, err = NewWorkerAdapterFromEnv()
+	if err != nil || !enabled || adapter == nil {
+		t.Fatalf("PAWN_DP_PROVIDER=model: expected valid adapter, got adapter=%v enabled=%v err=%v", adapter, enabled, err)
+	}
+
+	// Missing/invalid darkpawns, provider, or model env fails closed with sanitized errors (no secret/URL leaks).
 	badCases := []struct {
 		name string
 		key  string
@@ -65,17 +74,20 @@ func TestNewWorkerAdapterFromEnvOptInAndValidation(t *testing.T) {
 		{"missing_model_url", harness.EnvModelURL, ""},
 		{"non_loopback_model_url", harness.EnvModelURL, "https://api.example.com/v1/chat/completions"},
 		{"missing_model_id", harness.EnvModelID, ""},
+		{"remote_gemini_provider", EnvProvider, harness.PolicyGemini},
+		{"unknown_provider", EnvProvider, "unsupported-provider"},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
 			setValidEnv()
+			t.Setenv(harness.EnvGeminiKey, "super-secret-gemini-key")
 			t.Setenv(tc.key, tc.val)
 			adapter, enabled, err := NewWorkerAdapterFromEnv()
 			if err == nil || !enabled || adapter != nil {
 				t.Fatalf("case %s: expected error with enabled=true, got adapter=%v enabled=%v err=%v", tc.name, adapter, enabled, err)
 			}
 			msg := err.Error()
-			for _, secret := range []string{"super-secret-pass", execPath, "18080", "api.example.com"} {
+			for _, secret := range []string{"super-secret-pass", "super-secret-gemini-key", execPath, "18080", "api.example.com"} {
 				if strings.Contains(msg, secret) {
 					t.Fatalf("case %s leaked secret %q in error %q", tc.name, secret, msg)
 				}

@@ -1115,11 +1115,12 @@ func sanitizeModelID(id string) string {
 }
 
 func sanitizePromptDigest(digest string) string {
-	if len(digest) != 64 {
+	hexPart := strings.TrimPrefix(digest, "sha256:")
+	if len(hexPart) != 64 {
 		return ""
 	}
-	for i := 0; i < len(digest); i++ {
-		c := digest[i]
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return ""
 		}

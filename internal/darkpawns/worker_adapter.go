@@ -12,6 +12,10 @@ import (
 // leaves shop execution disabled.
 const EnvWorkerOptIn = "PAWN_DP_WORKER"
 
+// EnvProvider selects the decision provider for the interactive Dark Pawns bridge.
+// pawn-worker is strictly local-only and rejects non-local providers such as "gemini".
+const EnvProvider = "PAWN_DP_PROVIDER"
+
 type workerAdapter struct {
 	charName string
 }
@@ -23,13 +27,18 @@ type workerSession struct {
 // NewWorkerAdapterFromEnv checks the explicit PAWN_DP_WORKER=1 opt-in flag.
 // When PAWN_DP_WORKER is not "1", it returns (nil, false, nil) so the worker
 // never executes a Dark Pawns shop job. When PAWN_DP_WORKER == "1", it
-// validates the existing Dark Pawns worker environment variables (PAWN_DP_MCP,
-// DP_HOST, DP_PORT, DP_CHAR_NAME, DP_CHAR_PASS; not PAWN_DP_RUN) and local
-// model environment variables (PAWN_MODEL_URL, PAWN_MODEL_ID), failing closed
-// on any missing or invalid configuration.
+// validates that PAWN_DP_PROVIDER is unset or "model" (failing closed on remote
+// or unsupported providers), validates the existing Dark Pawns worker
+// environment variables (PAWN_DP_MCP, DP_HOST, DP_PORT, DP_CHAR_NAME,
+// DP_CHAR_PASS; not PAWN_DP_RUN) and local model environment variables
+// (PAWN_MODEL_URL, PAWN_MODEL_ID), failing closed on any missing or invalid
+// configuration.
 func NewWorkerAdapterFromEnv() (harness.DarkPawnsAdapter, bool, error) {
 	if os.Getenv(EnvWorkerOptIn) != "1" {
 		return nil, false, nil
+	}
+	if err := validateWorkerProviderEnv(); err != nil {
+		return nil, true, harness.SanitizeError(err)
 	}
 	cfg, err := loadEnvConfig()
 	if err != nil {
@@ -41,15 +50,30 @@ func NewWorkerAdapterFromEnv() (harness.DarkPawnsAdapter, bool, error) {
 	return &workerAdapter{charName: cfg.charName}, true, nil
 }
 
+func validateWorkerProviderEnv() error {
+	switch os.Getenv(EnvProvider) {
+	case "", harness.PolicyModel:
+		return nil
+	default:
+		return harness.InvalidError("worker shop only supports local model provider")
+	}
+}
+
 func (a *workerAdapter) CharacterName() string {
 	return a.charName
 }
 
 func (a *workerAdapter) Connect(ctx context.Context) (harness.DarkPawnsSession, error) {
+	if err := validateWorkerProviderEnv(); err != nil {
+		return nil, harness.SanitizeError(err)
+	}
 	sess, err := Connect(ctx)
 	if err != nil {
 		return nil, err
 	}
+	// Pin worker execution to the local loopback model policy regardless of later env mutation.
+	sess.loadModelConfig = harness.LoadModelConfig
+	sess.invokeModel = harness.InvokeLocalModel
 	return &workerSession{sess: sess}, nil
 }
 

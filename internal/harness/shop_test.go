@@ -1117,3 +1117,106 @@ func TestShopWorkerDoesNotHoldSQLiteLockDuringNetworkIO(t *testing.T) {
 		t.Fatalf("worker error: %v", err)
 	}
 }
+
+func TestShopPromptDigestSanitizationAndGeminiIsolation(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newWorkerTestService(t)
+	t.Setenv(EnvGeminiKey, "dummy-test-gemini-key")
+
+	// Verify sanitizePromptDigest preserves sha256:-prefixed digests emitted by BuildModelPrompt
+	// and raw 64-hex digests while rejecting arbitrary or malformed strings.
+	prefixed := "sha256:" + strings.Repeat("b", 64)
+	if got := sanitizePromptDigest(prefixed); got != prefixed {
+		t.Fatalf("sanitizePromptDigest(%q) = %q, want %q", prefixed, got, prefixed)
+	}
+	rawHex := strings.Repeat("a", 64)
+	if got := sanitizePromptDigest(rawHex); got != rawHex {
+		t.Fatalf("sanitizePromptDigest(%q) = %q, want %q", rawHex, got, rawHex)
+	}
+	for _, bad := range []string{"", "sha256:short", "md5:" + rawHex, "sha256:" + strings.Repeat("A", 64), "raw prompt text"} {
+		if got := sanitizePromptDigest(bad); got != "" {
+			t.Fatalf("sanitizePromptDigest(%q) = %q, want empty", bad, got)
+		}
+	}
+
+	// Verify Gemini policy stays denied on session-bound and background assignments.
+	started, err := svc.SessionStart(ctx, SessionStartRequest{
+		RequestID:   "gi-s1",
+		CharacterID: "scout",
+	})
+	if err != nil {
+		t.Fatalf("SessionStart: %v", err)
+	}
+	if _, err := svc.Assign(ctx, AssignRequest{
+		RequestID:               "gi-sess-assign",
+		CharacterID:             "scout",
+		Objective:               ObjectiveBuyBread,
+		Policy:                  PolicyGemini,
+		SessionID:               started.SessionID,
+		ExpectedSessionRevision: bgIntPtr(1),
+	}); ExitCode(err) != 3 {
+		t.Fatalf("expected exit 3 denied for session-bound gemini assign, got %v", err)
+	}
+	if _, err := svc.Assign(ctx, AssignRequest{
+		RequestID:               "gi-bg-assign",
+		CharacterID:             "scout",
+		Objective:               ObjectiveBuyBread,
+		Policy:                  PolicyGemini,
+		SessionID:               started.SessionID,
+		ExpectedSessionRevision: bgIntPtr(1),
+		Background:              &BackgroundConfig{FixtureGold: bgIntPtr(5)},
+	}); ExitCode(err) != 3 {
+		t.Fatalf("expected exit 3 denied for background gemini assign, got %v", err)
+	}
+
+	// Queue a shop run, verify intervene fails with conflict even with Gemini enabled,
+	// and verify sha256:-prefixed prompt_digest is preserved in shop.succeeded event data.
+	queued, err := svc.SessionShop(ctx, SessionShopRequest{
+		SessionID:        started.SessionID,
+		RequestID:        "gi-shop",
+		ExpectedRevision: bgIntPtr(1),
+	})
+	if err != nil {
+		t.Fatalf("SessionShop: %v", err)
+	}
+	if _, err := svc.Intervene(ctx, InterveneRequest{
+		RunID:            queued.RunID,
+		RequestID:        "gi-int",
+		ExpectedRevision: bgIntPtr(1),
+		Gold:             bgIntPtr(10),
+	}); ExitCode(err) != 4 {
+		t.Fatalf("expected exit 4 conflict for intervene on shop run, got %v", err)
+	}
+
+	svc.SetDarkPawnsAdapter(&fakeShopAdapter{
+		charName: "scout",
+		connectFn: func(ctx context.Context) (DarkPawnsSession, error) {
+			return &fakeShopSession{
+				shopFn: func(ctx context.Context, beforeBuy func() error) (DarkPawnsShopResult, error) {
+					if err := beforeBuy(); err != nil {
+						return DarkPawnsShopResult{Status: StatusBlocked, Reason: "before_buy_hook_failed"}, err
+					}
+					res := verifiedResult(28, 3)
+					res.PromptDigest = prefixed
+					return res, nil
+				},
+			}, nil
+		},
+	})
+	if _, err := svc.DrainBackground(ctx); err != nil {
+		t.Fatalf("DrainBackground: %v", err)
+	}
+	rev, err := svc.Review(ctx, ReviewRequest{RunID: queued.RunID})
+	if err != nil {
+		t.Fatalf("Review: %v", err)
+	}
+	foundDigest := false
+	for _, ev := range rev.Events {
+		if ev.Type == EventShopSucceeded && ev.Data["prompt_digest"] == prefixed {
+			foundDigest = true
+		}
+	}
+	if !foundDigest {
+		t.Fatalf("expected shop.succeeded to preserve sha256:-prefixed prompt_digest, events=%+v", rev.Events)
+	}
+}

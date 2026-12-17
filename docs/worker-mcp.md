@@ -2,7 +2,7 @@
 
 Milestone S3a connects the local persistent SQLite worker (`pawn-worker`) to the existing `internal/darkpawns` adapter over official Go MCP SDK stdio transport (`dp-play-mcp`), adding one bounded background shopping operation (`session.shop`) on top of durable sessions (`sessions.v1`).
 
-All S1 durable sessions, S2 synthetic fixture background observations, and interactive `dp_connect`/`dp_shop`/`dp_disconnect` tools remain isolated and unchanged in behavior.
+All S1 durable sessions, S2 synthetic fixture background observations, and interactive `dp_connect`/`dp_shop`/`dp_errand`/`dp_disconnect` tools remain isolated and unchanged in behavior.
 
 ## Scope and Safety Model
 
@@ -48,7 +48,7 @@ Exposed identically over CLI (`pawn session.shop --json`) and MCP (`session.shop
 | `PAWN_MODEL_URL` | Required when `PAWN_DP_WORKER=1` | Strict loopback URL `http://127.0.0.1:<port>/v1/chat/completions`. |
 | `PAWN_MODEL_ID` | Required when `PAWN_DP_WORKER=1` | Local model identifier (see [model.md](model.md)). |
 
-When `PAWN_DP_WORKER=1` is set and any required Dark Pawns or local model variable is missing or invalid, `pawn-worker` fails closed at startup with a sanitized error before claiming any job. `PAWN_DP_RUN` is neither required nor used by `pawn-worker`.
+When `PAWN_DP_WORKER=1` is set and any required Dark Pawns or local model variable is missing or invalid—or `PAWN_DP_PROVIDER` is set to anything other than empty or `model` (for example `gemini`)—`pawn-worker` fails closed at startup with a sanitized error before claiming any job. `PAWN_DP_RUN` is neither required nor used by `pawn-worker`.
 
 ## Lifecycle, Durability, and Fencing
 
