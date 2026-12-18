@@ -35,6 +35,9 @@ func validateEnv() error {
 	if v := os.Getenv("PAWN_DP_EXPLORE"); v != "" && v != "1" {
 		return fmt.Errorf("PAWN_DP_EXPLORE must be unset or 1")
 	}
+	if v := os.Getenv("PAWN_DP_OPEN_ACTIONS"); v != "" && v != "1" {
+		return fmt.Errorf("PAWN_DP_OPEN_ACTIONS must be unset or 1")
+	}
 	if v := os.Getenv("PAWN_DP_PROVIDER"); v != "" && v != "model" {
 		return fmt.Errorf("find-bread only supports the local model provider")
 	}

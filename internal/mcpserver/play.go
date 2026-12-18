@@ -57,6 +57,9 @@ func EnablePlay(s *mcp.Server, path string) func() {
 		if exploreRaw != "1" || routeRaw != "" {
 			p.configErr = true
 		}
+		if _, err := darkpawns.ValidateOpenActionsEnv(); err != nil {
+			p.configErr = true
+		}
 		registerTool(s, &mcp.Tool{Name: "dp_find_bread", Description: "Autonomously explore rooms using the local model to find a bakery and buy one loaf of bread (kept, not eaten). Repeats return the saved result."}, p.findBread)
 	case routeRaw != "":
 		p.route = strings.Fields(routeRaw)

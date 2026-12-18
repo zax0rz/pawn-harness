@@ -3,6 +3,7 @@ package darkpawns
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -43,24 +44,25 @@ const exploreSystemPrompt = "You choose one action for a character exploring roo
 
 // ExploreStep records one sanitized exploration step and attributes who chose it.
 type ExploreStep struct {
-	Index           int      `json:"index"`
-	ChosenBy        string   `json:"chosen_by"`
-	Action          string   `json:"action"`
-	Command         string   `json:"command,omitempty"`
-	RoomBefore      int      `json:"room_before"`
-	RoomBeforeKnown bool     `json:"room_before_known"`
-	RoomAfter       int      `json:"room_after"`
-	RoomAfterKnown  bool     `json:"room_after_known"`
-	VisibleExits    []string `json:"visible_exits,omitempty"`
-	OfferedActions  []string `json:"offered_actions,omitempty"`
-	VisibleBakery   bool     `json:"visible_bakery,omitempty"`
-	Moved           bool     `json:"moved"`
-	Outcome         string   `json:"outcome"`
-	ModelInvoked    bool     `json:"model_invoked"`
-	ModelID         string   `json:"model_id,omitempty"`
-	PromptDigest    string   `json:"prompt_digest,omitempty"`
-	ParsedKey       string   `json:"parsed_key,omitempty"`
-	ModelError      string   `json:"model_error,omitempty"`
+	Index           int                `json:"index"`
+	ChosenBy        string             `json:"chosen_by"`
+	Action          string             `json:"action"`
+	Command         string             `json:"command,omitempty"`
+	RoomBefore      int                `json:"room_before"`
+	RoomBeforeKnown bool               `json:"room_before_known"`
+	RoomAfter       int                `json:"room_after"`
+	RoomAfterKnown  bool               `json:"room_after_known"`
+	VisibleExits    []string           `json:"visible_exits,omitempty"`
+	OfferedActions  []string           `json:"offered_actions,omitempty"`
+	VisibleBakery   bool               `json:"visible_bakery,omitempty"`
+	Moved           bool               `json:"moved"`
+	Outcome         string             `json:"outcome"`
+	ModelInvoked    bool               `json:"model_invoked"`
+	ModelID         string             `json:"model_id,omitempty"`
+	PromptDigest    string             `json:"prompt_digest,omitempty"`
+	ParsedKey       string             `json:"parsed_key,omitempty"`
+	ModelError      string             `json:"model_error,omitempty"`
+	Memory          *ExploreStepMemory `json:"memory,omitempty"`
 }
 
 // ExploreMovementEvidence summarizes sanitized autonomous navigation without raw game transcripts.
@@ -83,6 +85,7 @@ type ExploreResult struct {
 	Reason            string                  `json:"reason"`
 	PurchaseDecisions int                     `json:"purchase_decisions"`
 	ShopChosenBy      string                  `json:"shop_chosen_by,omitempty"`
+	Memory            *ExploreMemoryEvidence  `json:"memory,omitempty"`
 	Movement          ExploreMovementEvidence `json:"movement"`
 	Shop              *Result                 `json:"shop,omitempty"`
 }
@@ -158,6 +161,21 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 	if cfgErr != nil {
 		res.Reason = ReasonModelConfigMissing
 		return res, harness.SanitizeError(cfgErr)
+	}
+	openActions, openErr := ValidateOpenActionsEnv()
+	if openErr != nil {
+		res.Reason = ReasonOpenActionsInvalid
+		return res, harness.SanitizeError(openErr)
+	}
+	memStore, memReason, memErr := loadMementoStore(s.activeCharName(), os.Getenv(EnvRunJournal))
+	if memErr != nil || memReason != "" {
+		res.Reason = memReason
+		return res, harness.SanitizeError(memErr)
+	}
+	var seenMemRefs map[string]bool
+	if memStore != nil {
+		res.Memory = memStore.initialEvidence()
+		seenMemRefs = make(map[string]bool)
 	}
 	if err := ctx.Err(); err != nil {
 		res.Reason = ReasonContextCancelled
@@ -244,19 +262,39 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 			return res, nil
 		}
 
-		// Build offered action keys: all untried visible exits plus inspect_shop if unchecked.
+		// Build offered action keys.
+		// In open-actions mode, offer all visible exits (including previously tried ones)
+		// in canonical order plus inspect_shop (even if previously inspected).
+		// In default mode, offer untried visible exits plus inspect_shop if unchecked.
 		offered := make([]string, 0, len(currentExits)+1)
-		for _, dir := range currentExits {
-			if _, tried := triedEdges[exploreEdgeKey{room: currentRoom, dir: dir}]; !tried {
-				offered = append(offered, dir)
+		if openActions {
+			offered = append(offered, currentExits...)
+			offered = append(offered, ActionInspectShop)
+		} else {
+			for _, dir := range currentExits {
+				if _, tried := triedEdges[exploreEdgeKey{room: currentRoom, dir: dir}]; !tried {
+					offered = append(offered, dir)
+				}
+			}
+			if !inspectedNoBread[currentRoom] {
+				offered = append(offered, ActionInspectShop)
+			}
+			if len(offered) == 0 {
+				res.Reason = ReasonNoUnvisitedExits
+				return res, nil
 			}
 		}
-		if !inspectedNoBread[currentRoom] {
-			offered = append(offered, ActionInspectShop)
-		}
-		if len(offered) == 0 {
-			res.Reason = ReasonNoUnvisitedExits
-			return res, nil
+
+		var memoryBlock string
+		var stepMemory *ExploreStepMemory
+		if memStore != nil {
+			block, sm := memStore.recallForRoom(currentRoom, currentExits, inspectedNoBread[currentRoom], triedEdges)
+			memoryBlock = block
+			stepMemory = &sm
+			if sm.Injected {
+				res.Memory.SuppliedSteps++
+				res.Memory.References = appendUniqueMemoryRefs(res.Memory.References, seenMemRefs, sm.References)
+			}
 		}
 
 		navStepNum := res.Movement.NavCalls + 1
@@ -265,6 +303,7 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 			currentRoomName, currentExits, offered,
 			inspectedNoBread[currentRoom],
 			currentRoom, triedEdges, history,
+			memoryBlock,
 		)
 
 		res.Movement.NavCalls++
@@ -282,6 +321,7 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 			PromptDigest:    attempt.PromptDigest,
 			ParsedKey:       attempt.ParsedKey,
 			ModelError:      attempt.Error,
+			Memory:          stepMemory,
 		}
 
 		if invErr != nil {
@@ -293,14 +333,16 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 		if !attempt.Success {
 			if attempt.Error == harness.ModelErrInvalidOutput {
 				// Distinguish a model attempting to repeat an already-tried edge from generic invalid output.
-				if repeatedDir, ok := harness.ParseModelActionFromSet(attempt.Raw, currentExits); ok {
-					if _, tried := triedEdges[exploreEdgeKey{room: currentRoom, dir: repeatedDir}]; tried {
-						step.Action = repeatedDir
-						step.ParsedKey = repeatedDir
-						step.Outcome = "cycle_prevented"
-						res.Movement.Steps = append(res.Movement.Steps, step)
-						res.Reason = ReasonCyclePrevented
-						return res, nil
+				if !openActions {
+					if repeatedDir, ok := harness.ParseModelActionFromSet(attempt.Raw, currentExits); ok {
+						if _, tried := triedEdges[exploreEdgeKey{room: currentRoom, dir: repeatedDir}]; tried {
+							step.Action = repeatedDir
+							step.ParsedKey = repeatedDir
+							step.Outcome = "cycle_prevented"
+							res.Movement.Steps = append(res.Movement.Steps, step)
+							res.Reason = ReasonCyclePrevented
+							return res, nil
+						}
 					}
 				}
 				step.Outcome = "invalid_output"
@@ -341,11 +383,13 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 			res.Reason = ReasonModelInvalidOutput
 			return res, nil
 		}
-		if _, tried := triedEdges[exploreEdgeKey{room: currentRoom, dir: dir}]; tried {
-			step.Outcome = "cycle_prevented"
-			res.Movement.Steps = append(res.Movement.Steps, step)
-			res.Reason = ReasonCyclePrevented
-			return res, nil
+		if !openActions {
+			if _, tried := triedEdges[exploreEdgeKey{room: currentRoom, dir: dir}]; tried {
+				step.Outcome = "cycle_prevented"
+				res.Movement.Steps = append(res.Movement.Steps, step)
+				res.Reason = ReasonCyclePrevented
+				return res, nil
+			}
 		}
 
 		step.Command = dir
@@ -569,6 +613,7 @@ func buildExplorePrompt(
 	currentRoom int,
 	triedEdges map[exploreEdgeKey]exploreEdgeOutcome,
 	history []exploreHistoryEntry,
+	memoryBlock string,
 ) (string, string) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Your goal this session: Find a bakery and buy one loaf of bread.\n\n")
@@ -619,6 +664,11 @@ func buildExplorePrompt(
 		b.WriteString("- none\n")
 	}
 	b.WriteString("<<<END GAME TEXT>>>\n\n")
+
+	if memoryBlock != "" {
+		b.WriteString(memoryBlock)
+		b.WriteString("\n\n")
+	}
 
 	b.WriteString("Options:\n")
 	for i, key := range offered {

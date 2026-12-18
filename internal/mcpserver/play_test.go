@@ -187,16 +187,19 @@ func TestEnablePlayModesAndFailClosedConfig(t *testing.T) {
 		t.Fatalf("unexpected explore mode tools: %v", exploreTools)
 	}
 
-	// Conflicting or invalid PAWN_DP_EXPLORE must fail closed without creating journal.
+	// Conflicting or invalid PAWN_DP_EXPLORE / PAWN_DP_OPEN_ACTIONS must fail closed without creating journal.
 	for _, tc := range []struct {
-		name    string
-		explore string
-		route   string
+		name        string
+		explore     string
+		route       string
+		openActions string
 	}{
-		{"explore_with_route", "1", "east north"},
-		{"invalid_explore_value", "true", ""},
+		{"explore_with_route", "1", "east north", ""},
+		{"invalid_explore_value", "true", "", ""},
+		{"invalid_open_actions_value", "1", "", "true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(darkpawns.EnvOpenActions, tc.openActions)
 			path := filepath.Join(t.TempDir(), "should-not-exist.jsonl")
 			cs, _ := listTools(t, tc.explore, tc.route, path)
 			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "dp_connect", Arguments: map[string]any{}})

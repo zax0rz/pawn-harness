@@ -54,3 +54,24 @@ export PAWN_DP_RUN="$(mktemp -d)/run.jsonl"
 ```
 
 The harness gives the local model (`PAWN_MODEL_URL` + `PAWN_MODEL_ID`) only the mortal-observed room name, visible exit directions, and bounded compact history (no room or destination IDs). It caps navigation at 12 local model calls, prevents repeating traversed edges, auto-inspects `list` on entering a visible bakery, and reuses the single guarded purchase decision and synced journal fence to buy and keep one loaf of bread without eating it.
+
+### Open-actions mode and Memento v1 (offline read-only journal memory)
+
+Set `PAWN_DP_OPEN_ACTIONS=1` in autonomous `dp_find_bread` mode to offer every visible exit (including previously tried exits) in canonical order plus `inspect_shop` (even if already inspected) on every navigation decision without repeated-choice veto, while keeping the 12-call navigation cap, identical recent-history policy, automatic bakery `list`, and single guarded purchase limit.
+
+To supply offline local character memory from a previously completed successful `dp_find_bread` journal (`reserved`, `purchase_pending`, `completed` with balanced bread receipt) without dreaming or new MCP parameters, set the operator-only environment variables:
+
+```sh
+export PAWN_DP_OPEN_ACTIONS=1
+export PAWN_MEMENTO_WORLD=kir-test-v1
+export PAWN_MEMENTO_SOURCE=/absolute/path/to/prior-journal.jsonl
+export PAWN_MEMENTO_OWNER=Pippin
+export PAWN_MEMENTO_SOURCE_WORLD=kir-test-v1
+```
+
+* Leaving `PAWN_MEMENTO_SOURCE` unset keeps memory OFF and never opens any memory file.
+* `PAWN_MEMENTO_OWNER` and `PAWN_MEMENTO_SOURCE_WORLD` provide explicit operator consent and attribution for legacy journals lacking owner/world metadata. Cross-character, cross-world, self-referential (`PAWN_DP_RUN`), malformed, truncated, unbalanced, scripted, or conflicting journals fail closed before issuing game commands.
+* Only verified observed movement edges and the actual balanced bread receipt are extracted. Relevant past experience for the current room (such as the loop-erased prior successful path suffix from the last matching visit) is presented inside a delimited memory block as fallible prior-run facts, never with room IDs, file paths, credentials, raw text, option re-ordering, or hints outside the memory block. Live observations take precedence when exits or shop stock conflict with stale memory.
+* When active, `dp_find_bread` emits sanitized `memory` metadata (`schema_version`, `mode`, `source_digest`, `memory_digest`, and `references`) on the exploration result and per-decision step references without paths, passwords, raw text, or future-event fields.
+
+**Limitations (v1 vertical slice):** Read-only import of a single prior `dp_find_bread` journal only; no dreaming, remote consolidation, automatic journal discovery, multi-journal merging, or interactive forgetting/review workflow. Location lookup uses internal GMCP room numbers (never shown to the model), so renumbered rooms will not match prior experience.
