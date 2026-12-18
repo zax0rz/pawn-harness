@@ -2,11 +2,14 @@ package mcpserver
 
 import (
 	"context"
-	"github.com/zax0rz/pawn-harness/internal/darkpawns"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/zax0rz/pawn-harness/internal/darkpawns"
 )
 
 type fakePlayer struct {
@@ -87,5 +90,126 @@ func TestErrandUsesSingleRun(t *testing.T) {
 	}
 	if _, err := p.shop(ctx, empty{}); err == nil {
 		t.Fatal("shared session authorized another purchase")
+	}
+}
+
+type fakeExplorer struct {
+	fakePlayer
+	calls int
+}
+
+func (f *fakeExplorer) FindBread(context.Context) (darkpawns.ExploreResult, error) {
+	f.calls++
+	if err := f.before(); err != nil {
+		return darkpawns.ExploreResult{Status: darkpawns.StatusBlocked}, err
+	}
+	return darkpawns.ExploreResult{
+		Status:            darkpawns.StatusSucceeded,
+		Reason:            darkpawns.ReasonObjectiveCompleted,
+		PurchaseDecisions: 1,
+		ShopChosenBy:      darkpawns.ChosenByModel,
+	}, nil
+}
+
+func TestExploreUsesSingleRunAndCachesReplay(t *testing.T) {
+	f := new(fakeExplorer)
+	path := filepath.Join(t.TempDir(), "explore.jsonl")
+	p := &play{path: path, open: func(context.Context) (player, error) { return f, nil }}
+	ctx := context.Background()
+	if _, err := p.connect(ctx, empty{}); err != nil {
+		t.Fatal(err)
+	}
+	defer p.disconnect(ctx, empty{})
+	for range 2 {
+		r, err := p.findBread(ctx, empty{})
+		if err != nil || r.Status != darkpawns.StatusSucceeded {
+			t.Fatalf("unexpected explore result: %+v err=%v", r, err)
+		}
+	}
+	if f.calls != 1 {
+		t.Fatalf("expected 1 FindBread call, got %d", f.calls)
+	}
+	if _, err := p.shop(ctx, empty{}); err == nil {
+		t.Fatal("shared session authorized another purchase")
+	}
+}
+
+func TestEnablePlayModesAndFailClosedConfig(t *testing.T) {
+	listTools := func(t *testing.T, explore, route, journalPath string) (*mcp.ClientSession, []string) {
+		t.Helper()
+		t.Setenv(darkpawns.EnvExploreOptIn, explore)
+		t.Setenv("PAWN_DP_ROUTE", route)
+		srv := mcp.NewServer(&mcp.Implementation{Name: "test-play", Version: "1"}, nil)
+		cleanup := EnablePlay(srv, journalPath)
+		t.Cleanup(cleanup)
+
+		ct, st := mcp.NewInMemoryTransports()
+		ss, err := srv.Connect(context.Background(), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ss.Close() })
+
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
+		cs, err := client.Connect(context.Background(), ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+
+		listed, err := cs.ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(listed.Tools))
+		for _, tool := range listed.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		return cs, names
+	}
+
+	// Preserve existing default dp_shop mode.
+	_, shopTools := listTools(t, "", "", filepath.Join(t.TempDir(), "shop.jsonl"))
+	if !slices.Equal(shopTools, []string{"dp_connect", "dp_disconnect", "dp_shop"}) {
+		t.Fatalf("unexpected default mode tools: %v", shopTools)
+	}
+
+	// Preserve existing dp_errand mode.
+	_, errandTools := listTools(t, "", "east north", filepath.Join(t.TempDir(), "errand.jsonl"))
+	if !slices.Equal(errandTools, []string{"dp_connect", "dp_disconnect", "dp_errand"}) {
+		t.Fatalf("unexpected errand mode tools: %v", errandTools)
+	}
+
+	// Opt-in dp_find_bread mode.
+	_, exploreTools := listTools(t, "1", "", filepath.Join(t.TempDir(), "explore.jsonl"))
+	if !slices.Equal(exploreTools, []string{"dp_connect", "dp_disconnect", "dp_find_bread"}) {
+		t.Fatalf("unexpected explore mode tools: %v", exploreTools)
+	}
+
+	// Conflicting or invalid PAWN_DP_EXPLORE must fail closed without creating journal.
+	for _, tc := range []struct {
+		name    string
+		explore string
+		route   string
+	}{
+		{"explore_with_route", "1", "east north"},
+		{"invalid_explore_value", "true", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "should-not-exist.jsonl")
+			cs, _ := listTools(t, tc.explore, tc.route, path)
+			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "dp_connect", Arguments: map[string]any{}})
+			if err == nil && (res == nil || !res.IsError) {
+				t.Fatalf("expected dp_connect to fail closed, got %+v", res)
+			}
+			res2, err2 := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "dp_find_bread", Arguments: map[string]any{}})
+			if err2 == nil && (res2 == nil || !res2.IsError) {
+				t.Fatalf("expected dp_find_bread to fail closed, got %+v", res2)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("journal must not be created on config error: %v", err)
+			}
+		})
 	}
 }

@@ -41,3 +41,16 @@ This example route starts in Market Square. The operator chooses the route. The 
 Inspect the top-level status and the nested movement, shop, eat and equipment evidence. A purchase can succeed even if eating fails. No automatic retry occurs. Success requires matching visible worn equipment and matching carried item names and identifiers before and after the trip. This comparison cannot detect a swap between identical items or changes to hidden properties.
 
 Unset PAWN_DP_ROUTE to return to the single purchase demo. Both modes require a fresh journal for each run.
+
+## Opt-in autonomous bakery exploration
+
+With a fresh run path and `PAWN_DP_ROUTE` unset, set `PAWN_DP_EXPLORE=1` (or build and run `./examples/find-bread`) to enable `dp_find_bread` in place of `dp_shop`.
+
+```sh
+go build -o bin/pawn-mcp ./cmd/pawn-mcp
+go build -o bin/find-bread ./examples/find-bread
+export PAWN_DP_RUN="$(mktemp -d)/run.jsonl"
+./bin/find-bread
+```
+
+The harness gives the local model (`PAWN_MODEL_URL` + `PAWN_MODEL_ID`) only the mortal-observed room name, visible exit directions, and bounded compact history (no room or destination IDs). It caps navigation at 12 local model calls, prevents repeating traversed edges, auto-inspects `list` on entering a visible bakery, and reuses the single guarded purchase decision and synced journal fence to buy and keep one loaf of bread without eating it.

@@ -38,6 +38,7 @@ type envConfig struct {
 
 type modelLoaderFunc func() (harness.ModelConfig, error)
 type modelInvokerFunc func(context.Context, harness.ModelConfig, int, harness.ShopState, time.Duration) (harness.ModelAttemptResult, error)
+type promptModelInvokerFunc func(context.Context, harness.ModelConfig, string, string, []string, time.Duration) (harness.ModelAttemptResult, error)
 
 // Session manages a single local Dark Pawns MCP child process and game connection.
 type Session struct {
@@ -56,6 +57,7 @@ type Session struct {
 	waitMS            int
 	loadModelConfig   modelLoaderFunc
 	invokeModel       modelInvokerFunc
+	invokePromptModel promptModelInvokerFunc
 }
 
 // Connect validates Dark Pawns environment configuration, spawns the configured MCP
@@ -151,6 +153,7 @@ func newSession(caller toolCaller) *Session {
 		waitMS:            defaultSendWaitMS,
 		loadModelConfig:   harness.LoadModelConfig,
 		invokeModel:       harness.InvokeLocalModel,
+		invokePromptModel: harness.InvokeLocalModelWithPrompt,
 	}
 	switch os.Getenv("PAWN_DP_PROVIDER") {
 	case "", harness.PolicyModel:

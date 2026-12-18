@@ -20,6 +20,7 @@ import (
 const (
 	breadItemExact   = "a loaf of bread"
 	breadReceiptLine = "You now have a loaf of bread."
+	maxRoomNameBytes = 80
 )
 
 var (
@@ -27,7 +28,9 @@ var (
 	shopRowRegex    = regexp.MustCompile(`^\s*([0-9]+)\)\s+(\S+)\s+(.+?)\s+([0-9]+)\s*$`)
 	numberedRowRe   = regexp.MustCompile(`^\s*[0-9]+\)`)
 	breadWordRegex  = regexp.MustCompile(`\bbread\b`)
+	autoExitLineRe  = regexp.MustCompile(`(?i)^\s*\[?\s*exits:\s*([^\]]*?)\s*\]?\s*$`)
 	errProtocolData = errors.New("protocol error")
+	canonicalOrder  = []string{"north", "east", "south", "west", "up", "down"}
 )
 
 type toolCaller interface {
@@ -60,12 +63,16 @@ type statusSlot struct {
 }
 
 type roomSlot struct {
-	Present    bool
-	Known      bool
-	Fresh      bool
-	Seq        uint64
-	Num        int
-	NumPresent bool
+	Present      bool
+	Known        bool
+	Fresh        bool
+	Seq          uint64
+	Num          int
+	NumPresent   bool
+	Name         string
+	NamePresent  bool
+	Exits        []string
+	ExitsPresent bool
 }
 
 type inventorySlot struct {
@@ -262,8 +269,13 @@ func parseRoomSlot(state map[string]any) (roomSlot, error) {
 		return roomSlot{}, errProtocolData
 	}
 	if nameRaw, hasName := val["name"]; hasName && nameRaw != nil {
-		if _, ok := nameRaw.(string); !ok {
+		nameStr, ok := nameRaw.(string)
+		if !ok {
 			return roomSlot{}, errProtocolData
+		}
+		if sanitized := sanitizeRoomName(nameStr); sanitized != "" {
+			out.Name = sanitized
+			out.NamePresent = true
 		}
 	}
 	if numRaw, hasNum := val["num"]; hasNum && numRaw != nil {
@@ -273,6 +285,15 @@ func parseRoomSlot(state map[string]any) (roomSlot, error) {
 		}
 		out.Num = num
 		out.NumPresent = true
+	}
+	if exitsRaw, hasExits := val["exits"]; hasExits && exitsRaw != nil {
+		// Extract ONLY canonical direction names; never read or retain destination room IDs.
+		exits, ok := parseGMCPExits(exitsRaw)
+		if !ok {
+			return roomSlot{}, errProtocolData
+		}
+		out.Exits = exits
+		out.ExitsPresent = true
 	}
 	return out, nil
 }
@@ -516,4 +537,176 @@ func sanitizeModelRaw(raw string) string {
 
 func isLoggedIn(p toolPayload) bool {
 	return p.State.Status.Known || p.State.Room.Known || p.State.Inventory.Known
+}
+
+// sanitizeRoomName strips ANSI, control characters, delimiter characters (< >),
+// collapses whitespace, and bounds the room title to maxRoomNameBytes UTF-8 bytes.
+func sanitizeRoomName(raw string) string {
+	s := stripANSI(raw)
+	var b strings.Builder
+	b.Grow(min(len(s), maxRoomNameBytes))
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if r == '<' || r == '>' {
+			continue
+		}
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	collapsed := strings.Join(strings.Fields(b.String()), " ")
+	if len(collapsed) <= maxRoomNameBytes {
+		return collapsed
+	}
+	cut := maxRoomNameBytes
+	for cut > 0 && !utf8.RuneStart(collapsed[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(collapsed[:cut])
+}
+
+func orderCanonicalDirections(seen map[string]bool) []string {
+	out := make([]string, 0, len(seen))
+	for _, dir := range canonicalOrder {
+		if seen[dir] {
+			out = append(out, dir)
+		}
+	}
+	return out
+}
+
+func parseGMCPExits(raw any) ([]string, bool) {
+	seen := make(map[string]bool, len(canonicalOrder))
+	switch v := raw.(type) {
+	case map[string]any:
+		for k := range v {
+			if dir, ok := canonicalDirection(strings.ToLower(strings.TrimSpace(k))); ok {
+				seen[dir] = true
+			}
+		}
+		return orderCanonicalDirections(seen), true
+	case []any:
+		for _, elem := range v {
+			s, ok := elem.(string)
+			if !ok {
+				return nil, false
+			}
+			if dir, ok := canonicalDirection(strings.ToLower(strings.TrimSpace(s))); ok {
+				seen[dir] = true
+			}
+		}
+		return orderCanonicalDirections(seen), true
+	default:
+		return nil, false
+	}
+}
+
+func parseVisibleExits(p toolPayload) ([]string, bool) {
+	if p.State.Room.ExitsPresent && len(p.State.Room.Exits) > 0 {
+		return slices.Clone(p.State.Room.Exits), true
+	}
+	if exits, ok := parseExitsFromText(p.Text); ok {
+		return exits, true
+	}
+	if p.State.Room.ExitsPresent {
+		return []string{}, true
+	}
+	return nil, false
+}
+
+// parseExitsFromText extracts visible exit directions (never destination descriptions
+// or IDs) from standard CircleMUD/Dark Pawns "[ Exits: ... ]" or "Obvious exits:" lines.
+func parseExitsFromText(text string) ([]string, bool) {
+	lines := splitCleanLines(text)
+
+	// Prefer the last autoexit line if present.
+	for i := len(lines) - 1; i >= 0; i-- {
+		m := autoExitLineRe.FindStringSubmatch(lines[i])
+		if m == nil {
+			continue
+		}
+		inner := strings.TrimSpace(m[1])
+		lowerInner := strings.ToLower(strings.TrimRight(inner, "!."))
+		if lowerInner == "none" {
+			return []string{}, true
+		}
+		seen := make(map[string]bool, len(canonicalOrder))
+		valid := true
+		fields := strings.FieldsFunc(inner, func(r rune) bool {
+			return unicode.IsSpace(r) || r == ',' || r == ';'
+		})
+		for _, tok := range fields {
+			tok = strings.TrimRight(tok, ".,!")
+			if tok == "" {
+				continue
+			}
+			// Parenthesized directions indicate closed doors in some MUDs; skip them.
+			if (strings.HasPrefix(tok, "(") && strings.HasSuffix(tok, ")")) ||
+				(strings.HasPrefix(tok, "[") && strings.HasSuffix(tok, "]")) {
+				continue
+			}
+			dir, ok := canonicalDirection(strings.ToLower(tok))
+			if !ok {
+				valid = false
+				break
+			}
+			seen[dir] = true
+		}
+		if valid {
+			return orderCanonicalDirections(seen), true
+		}
+	}
+
+	// Fallback: last "Obvious exits:" multi-line block (e.g. from "exits" command).
+	headerIdx := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.EqualFold(strings.TrimSpace(lines[i]), "Obvious exits:") {
+			headerIdx = i
+			break
+		}
+	}
+	if headerIdx < 0 {
+		return nil, false
+	}
+	seen := make(map[string]bool, len(canonicalOrder))
+	sawNone := false
+	for _, rawLine := range lines[headerIdx+1:] {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			if len(seen) > 0 || sawNone {
+				break
+			}
+			continue
+		}
+		if strings.EqualFold(strings.TrimRight(trimmed, "!."), "none") {
+			if len(seen) > 0 {
+				return nil, false
+			}
+			sawNone = true
+			break
+		}
+		left, _, hasDash := strings.Cut(trimmed, "-")
+		if !hasDash {
+			if len(seen) > 0 {
+				break
+			}
+			return nil, false
+		}
+		dir, ok := canonicalDirection(strings.ToLower(strings.TrimSpace(left)))
+		if !ok {
+			if len(seen) > 0 {
+				break
+			}
+			return nil, false
+		}
+		seen[dir] = true
+	}
+	if !sawNone && len(seen) == 0 {
+		return nil, false
+	}
+	return orderCanonicalDirections(seen), true
 }

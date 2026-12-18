@@ -20,6 +20,11 @@ type player interface {
 	Close() error
 }
 
+const (
+	defaultPlayTimeout    = time.Minute
+	defaultExploreTimeout = 10 * time.Minute
+)
+
 type play struct {
 	mu        sync.Mutex
 	open      func(context.Context) (player, error)
@@ -30,6 +35,8 @@ type play struct {
 	result    *darkpawns.Result
 	route     []string
 	food      *darkpawns.ErrandResult
+	explore   *darkpawns.ExploreResult
+	configErr bool
 }
 type connection struct {
 	Connected bool `json:"connected"`
@@ -41,11 +48,20 @@ var errPlay = errors.New("local play unavailable")
 // EnablePlay binds a single operator-owned run to this stdio process.
 func EnablePlay(s *mcp.Server, path string) func() {
 	p := &play{path: path, open: func(ctx context.Context) (player, error) { return darkpawns.Connect(ctx) }}
+	exploreRaw := os.Getenv(darkpawns.EnvExploreOptIn)
+	routeRaw := os.Getenv("PAWN_DP_ROUTE")
+
 	registerTool(s, &mcp.Tool{Name: "dp_connect", Description: "Log in the configured local mortal once and reserve this run."}, p.connect)
-	if route := os.Getenv("PAWN_DP_ROUTE"); route != "" {
-		p.route = strings.Fields(route)
+	switch {
+	case exploreRaw != "":
+		if exploreRaw != "1" || routeRaw != "" {
+			p.configErr = true
+		}
+		registerTool(s, &mcp.Tool{Name: "dp_find_bread", Description: "Autonomously explore rooms using the local model to find a bakery and buy one loaf of bread (kept, not eaten). Repeats return the saved result."}, p.findBread)
+	case routeRaw != "":
+		p.route = strings.Fields(routeRaw)
 		registerTool(s, &mcp.Tool{Name: "dp_errand", Description: "Follow the operator route, attempt one bread purchase and eat the confirmed loaf. Repeats return the saved result."}, p.errand)
-	} else {
+	default:
 		registerTool(s, &mcp.Tool{Name: "dp_shop", Description: "Attempt one supervised bread purchase. Repeated calls return the saved result."}, p.shop)
 	}
 	registerTool(s, &mcp.Tool{Name: "dp_disconnect", Description: "End the local player session."}, p.disconnect)
@@ -68,7 +84,7 @@ func (p *play) record(event string, result any) error {
 func (p *play) connect(ctx context.Context, _ empty) (connection, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.journal != nil || p.attempted || !filepath.IsAbs(p.path) {
+	if p.configErr || p.journal != nil || p.attempted || !filepath.IsAbs(p.path) {
 		return connection{}, errPlay
 	}
 	f, err := os.OpenFile(p.path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
@@ -109,6 +125,20 @@ func (p *play) errand(ctx context.Context, _ empty) (darkpawns.ErrandResult, err
 	})
 }
 
+type explorer interface {
+	FindBread(context.Context) (darkpawns.ExploreResult, error)
+}
+
+func (p *play) findBread(ctx context.Context, _ empty) (darkpawns.ExploreResult, error) {
+	return onceWithTimeout(ctx, p, defaultExploreTimeout, &p.explore, func(ctx context.Context) (darkpawns.ExploreResult, error) {
+		exp, ok := p.session.(explorer)
+		if !ok {
+			return darkpawns.ExploreResult{}, errPlay
+		}
+		return exp.FindBread(ctx)
+	})
+}
+
 func (p *play) shop(ctx context.Context, _ empty) (darkpawns.Result, error) {
 	return once(ctx, p, &p.result, func(ctx context.Context) (darkpawns.Result, error) {
 		return p.session.Shop(ctx)
@@ -116,9 +146,16 @@ func (p *play) shop(ctx context.Context, _ empty) (darkpawns.Result, error) {
 }
 
 func once[T any](ctx context.Context, p *play, cache **T, run func(context.Context) (T, error)) (T, error) {
+	return onceWithTimeout(ctx, p, defaultPlayTimeout, cache, run)
+}
+
+func onceWithTimeout[T any](ctx context.Context, p *play, timeout time.Duration, cache **T, run func(context.Context) (T, error)) (T, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var zero T
+	if p.configErr {
+		return zero, errPlay
+	}
 	if *cache != nil {
 		return **cache, nil
 	}
@@ -126,7 +163,7 @@ func once[T any](ctx context.Context, p *play, cache **T, run func(context.Conte
 		return zero, errPlay
 	}
 	p.attempted = true
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	r, err := run(ctx)
 	event := "completed"
