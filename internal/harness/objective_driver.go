@@ -443,7 +443,7 @@ func buildPolicyView(snap ObjectiveSnapshot, mode string) NavPolicyView {
 	if snap.LastObservation != nil {
 		obs = PolicyObservation(*snap.LastObservation)
 	}
-	view := NavPolicyView{ViewMode: mode, Observation: obs}
+	view := NavPolicyView{ViewMode: mode, Step: snap.Used.Steps + 1, Observation: obs}
 	if snap.CurrentLeg < len(snap.Legs) {
 		view.CurrentLeg = snap.Legs[snap.CurrentLeg].Label
 	}

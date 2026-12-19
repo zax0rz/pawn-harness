@@ -13,6 +13,9 @@ import (
 // harness tests. They are deterministic and are not model results.
 
 // Scripted plays a fixed list of choices in order, whatever the view says.
+// When the view carries a Step (as every harness view does), the choice is
+// Choices[Step-1], so a withheld decision or a restarted worker process replays
+// nothing; otherwise it advances an in-memory cursor.
 // Once the list is exhausted it answers "hold". Choices are returned verbatim,
 // so a choice outside view.Options is delivered as-is and the harness records
 // it as invalid.
@@ -24,9 +27,15 @@ type Scripted struct {
 }
 
 // Choose returns the next scripted choice, or "hold" when exhausted.
-func (s *Scripted) Choose(_ context.Context, _ harness.NavPolicyView) (string, error) {
+func (s *Scripted) Choose(_ context.Context, view harness.NavPolicyView) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if view.Step > 0 {
+		if view.Step > len(s.Choices) {
+			return harness.NavOptionHold, nil
+		}
+		return s.Choices[view.Step-1], nil
+	}
 	if s.next >= len(s.Choices) {
 		return harness.NavOptionHold, nil
 	}

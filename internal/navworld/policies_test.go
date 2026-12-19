@@ -825,3 +825,27 @@ func TestRecorderWithoutInnerPolicy(t *testing.T) {
 		t.Fatalf("Calls = %+v, want the failed call recorded", calls)
 	}
 }
+
+// A restarted worker builds a new Scripted; with the view's durable Step it must
+// continue the script, not replay it.
+func TestScriptedFollowsDurableStep(t *testing.T) {
+	script := []string{"hold", "move east", "move north", finishOp}
+	first := &navworld.Scripted{Choices: script}
+	if got := choose(t, first, harness.NavPolicyView{Step: 1}); got != "hold" {
+		t.Fatalf("step 1 = %q", got)
+	}
+	if got := choose(t, first, harness.NavPolicyView{Step: 2}); got != "move east" {
+		t.Fatalf("step 2 = %q", got)
+	}
+	// Withheld decision: asked again at the same step, same answer.
+	if got := choose(t, first, harness.NavPolicyView{Step: 2}); got != "move east" {
+		t.Fatalf("repeat step 2 = %q", got)
+	}
+	restarted := &navworld.Scripted{Choices: script}
+	if got := choose(t, restarted, harness.NavPolicyView{Step: 3}); got != "move north" {
+		t.Fatalf("after restart step 3 = %q, want move north", got)
+	}
+	if got := choose(t, restarted, harness.NavPolicyView{Step: 9}); got != holdOp {
+		t.Fatalf("past the script = %q, want hold", got)
+	}
+}

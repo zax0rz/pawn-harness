@@ -2,10 +2,12 @@ package darkpawns
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zax0rz/pawn-harness/internal/harness"
 )
@@ -17,9 +19,17 @@ type NavAdapter struct {
 	s    *Session
 	mu   sync.Mutex
 	last harness.NavObservation
+	// epoch places this adapter's sequence numbers above those of any earlier
+	// adapter: the GMCP room slot seq restarts with every dp-play-mcp process,
+	// but a restarted worker must still produce seqs above the persisted one.
+	epoch   uint64
+	lastRaw uint64
 
 	looks, exits, moves int
 }
+
+// navSeqBits is how many low bits of an observation Seq carry the GMCP slot seq.
+const navSeqBits = 20
 
 // NavCommandCounts is how many commands a NavAdapter has sent, by kind.
 // Look and Exits are observation probes; Moves are direction commands.
@@ -43,7 +53,7 @@ var _ harness.NavAdapter = (*NavAdapter)(nil)
 
 // NewNavAdapter wraps an already connected Session.
 func NewNavAdapter(s *Session) *NavAdapter {
-	return &NavAdapter{s: s}
+	return &NavAdapter{s: s, epoch: uint64(time.Now().UnixMilli()) << navSeqBits}
 }
 
 // Observe sends the player commands "look" and "exits" and maps a fresh GMCP room
@@ -64,7 +74,7 @@ func (a *NavAdapter) Observe(ctx context.Context) (harness.NavObservation, error
 		return harness.NavObservation{}, navTransportError(err)
 	}
 	rm := look.State.Room
-	if !rm.Known || !rm.Fresh || !rm.NumPresent || !rm.NamePresent || rm.Name == "" || rm.Seq <= a.last.Seq {
+	if !rm.Known || !rm.Fresh || !rm.NumPresent || !rm.NamePresent || rm.Name == "" || uint64(rm.Seq) <= a.lastRaw || uint64(rm.Seq) >= 1<<navSeqBits {
 		return cloneNavObservation(a.last), nil
 	}
 
@@ -90,8 +100,9 @@ func (a *NavAdapter) Observe(ctx context.Context) (harness.NavObservation, error
 	for _, d := range dirs {
 		exits = append(exits, harness.NavExit{Direction: d, Name: names[d]})
 	}
+	a.lastRaw = uint64(rm.Seq)
 	a.last = harness.NavObservation{
-		Seq:      rm.Seq,
+		Seq:      a.epoch | uint64(rm.Seq),
 		RoomID:   strconv.Itoa(rm.Num),
 		RoomName: rm.Name,
 		Exits:    exits,
@@ -166,7 +177,7 @@ func parseExitNames(text string) map[string]string {
 		if !ok {
 			break
 		}
-		name := sanitizeRoomName(right)
+		name := strings.TrimSpace(roomNumberTag.ReplaceAllString(sanitizeRoomName(right), ""))
 		if name == "" || strings.Contains(strings.ToLower(name), "too dark") {
 			out[dir] = ""
 			continue
@@ -175,3 +186,7 @@ func parseExitNames(text string) map[string]string {
 	}
 	return out
 }
+
+// roomNumberTag matches room-number annotations such as "[3001]" or "(#3001)"
+// that privileged output can append to exit names; they must not reach a policy.
+var roomNumberTag = regexp.MustCompile(`\s*[\[(]#?\s*\d+\s*[\])]`)

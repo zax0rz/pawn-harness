@@ -342,6 +342,7 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 		return 0, nil
 	}
 	steps, stale := 0, 0
+	var unavailable error // set while every stale outcome in a row is an adapter failure
 	for !d.exhausted() {
 		if ctx.Err() != nil {
 			return steps, SanitizeError(ctx.Err())
@@ -362,6 +363,9 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 				return steps, err
 			}
 			// Adapter observation failure: count as stale and retry later.
+			unavailable = err
+		} else {
+			unavailable = nil
 		}
 		if res.Outcome == StepBusy || res.Outcome == StepPaused {
 			// Another driver holds the step lease, or the objective was paused
@@ -372,7 +376,9 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 			// An observation that changed nothing is not a step against the cap.
 			stale++
 			if stale >= objectiveWorkerMaxStale {
-				return steps, nil
+				// Repeated adapter failures (dead server, bad credentials) are an
+				// error, not an idle pass, so --once exits non-zero.
+				return steps, unavailable
 			}
 			continue
 		}

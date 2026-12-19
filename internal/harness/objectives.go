@@ -1002,12 +1002,22 @@ func (s *Service) NextRunnableObjective(ctx context.Context) (string, bool, erro
 	return id, id != "", nil
 }
 
-// labelNamesRoomID reports whether label contains a target room id of any leg as
-// a whole word. Labels reach the policy; room ids must not.
+// labelNamesRoomID reports whether label names a target room id of any leg:
+// as a whole word (case-insensitive, any non-alphanumeric separator), or as a
+// substring when the id itself contains separators. Labels reach the policy;
+// room ids must not.
 func labelNamesRoomID(label string, legs []ObjectiveLegSpec) bool {
-	words := strings.FieldsFunc(label, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' })
+	split := func(v string) []string {
+		return strings.FieldsFunc(strings.ToLower(v), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	}
+	words := split(label)
+	lower := strings.ToLower(label)
 	for _, l := range legs {
-		if slices.Contains(words, l.Target.RoomID) || label == l.Target.RoomID {
+		id := split(l.Target.RoomID)
+		switch {
+		case len(id) == 1 && slices.Contains(words, id[0]):
+			return true
+		case len(id) != 1 && strings.Contains(lower, strings.ToLower(l.Target.RoomID)):
 			return true
 		}
 	}

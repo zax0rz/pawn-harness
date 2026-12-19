@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zax0rz/pawn-harness/internal/harness"
@@ -293,5 +294,40 @@ func TestNavAdapterTwoLegObjectiveEndToEnd(t *testing.T) {
 	}
 	if snap.Used.Commands != 2 {
 		t.Fatalf("usage %+v", snap.Used)
+	}
+}
+
+// A restarted worker gets a fresh dp-play-mcp whose GMCP room seq starts over.
+// Its observations must still be newer than the last persisted one, or the
+// harness would treat every post-restart observation as stale.
+func TestNavAdapterSeqSurvivesProcessRestart(t *testing.T) {
+	f1 := newNavFake()
+	first := newNavAdapterOverFake(f1)
+	var last uint64
+	for i := 0; i < 5; i++ {
+		obs, err := first.Observe(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if obs.Seq <= last {
+			t.Fatalf("observation %d seq %d not above %d", i, obs.Seq, last)
+		}
+		last = obs.Seq
+	}
+	time.Sleep(2 * time.Millisecond)
+	f2 := newNavFake() // GMCP seq restarts
+	obs, err := newNavAdapterOverFake(f2).Observe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.Seq <= last {
+		t.Fatalf("after restart seq %d is not above the previous process's %d", obs.Seq, last)
+	}
+}
+
+func TestNavAdapterExitNamesDropRoomNumbers(t *testing.T) {
+	names := parseExitNames("Obvious exits:\nnorth - Temple [3001]\neast - Market (#3014)\nwest - Gate\n")
+	if names["north"] != "Temple" || names["east"] != "Market" || names["west"] != "Gate" {
+		t.Fatalf("names %+v", names)
 	}
 }

@@ -149,10 +149,10 @@ func TestObjectiveLabelMustNotNameRoomID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, label := range []string{"3014", "Gate 3014", "Gate (3014)"} {
+	for i, label := range []string{"3014", "Gate 3014", "Gate (3014)", "Gate-3014", "vnum_3014", "At z:77"} {
 		_, err := svc.ObjectiveStart(ctx, harness.ObjectiveStartRequest{
 			SessionID: sess.SessionID, RequestID: "bad" + string(rune('a'+i)), ExpectedSessionRevision: intPtr(sess.Revision),
-			Legs:   []harness.ObjectiveLegSpec{{Label: "Market", Target: harness.LegTarget{RoomID: "200"}}, {Label: label, Target: harness.LegTarget{RoomID: "3014"}}},
+			Legs:   []harness.ObjectiveLegSpec{{Label: "Market", Target: harness.LegTarget{RoomID: "z:77"}}, {Label: label, Target: harness.LegTarget{RoomID: "3014"}}},
 			Budget: harness.ObjectiveBudgetRequest{MaxSteps: intPtr(5), MaxCommands: intPtr(5)},
 		})
 		if harness.SanitizeError(err).Code != "invalid" {

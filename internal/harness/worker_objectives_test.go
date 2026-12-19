@@ -171,3 +171,25 @@ func TestWorkerCharacterFilterSkipsOthersUntouched(t *testing.T) {
 		t.Fatalf("matching character should complete: %+v err=%v", snap, err)
 	}
 }
+
+// deadWorld fails every observation, as a stopped server or rejected login does.
+type deadWorld struct{ sends int }
+
+func (d *deadWorld) Observe(context.Context) (NavObservation, error) {
+	return NavObservation{}, UnavailableError("connection refused")
+}
+func (d *deadWorld) Send(context.Context, string) error { d.sends++; return nil }
+
+func TestWorkerOnceReportsUnavailableAdapter(t *testing.T) {
+	svc := NewService(filepath.Join(t.TempDir(), "w.db"))
+	defer func() { _ = svc.Close() }()
+	startWkObjective(t, svc)
+	dead := &deadWorld{}
+	err := svc.RunWorker(context.Background(), WorkerOptions{Once: true, Objectives: &ObjectiveWorkerConfig{Adapter: dead, Policy: wkPolicy{}}})
+	if err == nil || SanitizeError(err).Code != "unavailable" {
+		t.Fatalf("RunWorker = %v, want unavailable", err)
+	}
+	if dead.sends != 0 {
+		t.Fatalf("sent %d commands without an observation", dead.sends)
+	}
+}

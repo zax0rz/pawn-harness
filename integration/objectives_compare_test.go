@@ -3,7 +3,6 @@ package integration
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,7 +114,7 @@ func runCompareArm(t *testing.T, fx compareFixture, mode string) compareArm {
 		// Invariant: the policy never sees any room id, current or target.
 		b, _ := json.Marshal(c.View)
 		for _, id := range townRoomIDs {
-			if strings.Contains(string(b), fmt.Sprintf("%q", id)) {
+			if strings.Contains(string(b), id) {
 				t.Fatalf("view leaked room id %s: %s", id, b)
 			}
 		}
