@@ -877,6 +877,17 @@ func TestLegacyV3DatabaseSafeUpgradeToV4Background(t *testing.T) {
 	}
 }
 
+// A continuous worker terminated while it is still opening storage must exit
+// cleanly rather than report "storage unavailable" (exit 5).
+func TestRunWorkerContinuousCancelledBeforeStoreOpenExitsCleanly(t *testing.T) {
+	svc, _ := newWorkerTestService(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := svc.RunWorker(ctx, WorkerOptions{Once: false}); err != nil {
+		t.Fatalf("continuous worker cancelled during startup must return nil, got %v", err)
+	}
+}
+
 func TestRunWorkerContinuousAndGracefulCancel(t *testing.T) {
 	svc, dbPath := newWorkerTestService(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -930,4 +941,24 @@ func TestRunWorkerContinuousAndGracefulCancel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("RunWorker did not exit promptly after context cancel")
 	}
+}
+
+func TestRunWorkerStartupFailuresRemainVisible(t *testing.T) {
+	t.Run("once cancelled", func(t *testing.T) {
+		svc, _ := newWorkerTestService(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		assertWorkerErrCode(t, svc.RunWorker(ctx, WorkerOptions{Once: true}), CodeUnavailable, 5)
+	})
+	t.Run("expired deadline", func(t *testing.T) {
+		svc, _ := newWorkerTestService(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 0)
+		defer cancel()
+		assertWorkerErrCode(t, svc.RunWorker(ctx, WorkerOptions{}), CodeUnavailable, 5)
+	})
+	t.Run("invalid database path", func(t *testing.T) {
+		svc := NewService(t.TempDir())
+		defer svc.Close()
+		assertWorkerErrCode(t, svc.RunWorker(context.Background(), WorkerOptions{}), CodeUnavailable, 5)
+	})
 }

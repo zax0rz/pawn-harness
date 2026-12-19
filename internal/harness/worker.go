@@ -110,6 +110,11 @@ drainShop:
 // idle waits with no hot polling.
 func (s *Service) RunWorker(ctx context.Context, opts WorkerOptions) error {
 	if _, err := s.ensureStore(ctx); err != nil {
+		// A continuous worker told to stop (SIGTERM) while still opening storage
+		// is a graceful shutdown, not a storage failure.
+		if !opts.Once && ctx.Err() == context.Canceled {
+			return nil
+		}
 		return err
 	}
 	adapter := opts.ShopAdapter
