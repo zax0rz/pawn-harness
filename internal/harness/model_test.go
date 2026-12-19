@@ -1086,3 +1086,37 @@ func TestLegacyV1DatabaseSafeUpgrade(t *testing.T) {
 		t.Fatalf("expected unavailable for future DB schema version, got %v", err)
 	}
 }
+
+func TestInvokeLocalModelWithPromptCustomKeys(t *testing.T) {
+	_, modelURL := newLocalModelTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var req chatCompletionRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if req.Temperature != 0 || req.MaxTokens != ModelMaxTokens || req.Stream {
+			t.Errorf("unexpected params: %+v", req)
+		}
+		if len(req.Messages) != 2 || req.Messages[0].Role != "system" || req.Messages[1].Role != "user" {
+			t.Errorf("unexpected messages: %+v", req.Messages)
+		}
+		writeChatReply(w, "pawn-0.10", "Choosing east.\naction: east\n", "stop")
+	})
+
+	cfg, code := ValidateModelConfig(modelURL, "pawn-0.10")
+	if code != "" {
+		t.Fatalf("ValidateModelConfig failed: %s", code)
+	}
+
+	res, err := InvokeLocalModelWithPrompt(context.Background(), cfg, "sys", "user", []string{"north", "east", "inspect_shop"}, 5*time.Second)
+	if err != nil || !res.Success || res.ParsedKey != "east" || !res.Invoked || res.PromptDigest == "" {
+		t.Fatalf("unexpected custom-key result: %+v err=%v", res, err)
+	}
+
+	// Key outside allowed set must fail closed as invalid_model_output.
+	res2, err := InvokeLocalModelWithPrompt(context.Background(), cfg, "sys", "user", []string{"north", "south"}, 5*time.Second)
+	if err != nil || res2.Success || res2.Error != ModelErrInvalidOutput {
+		t.Fatalf("expected invalid_model_output for unlisted key, got %+v err=%v", res2, err)
+	}
+}

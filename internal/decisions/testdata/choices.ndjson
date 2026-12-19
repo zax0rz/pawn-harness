@@ -1,0 +1,12 @@
+{"input": "The docks", "instructions": "Choose one available action for this turn.", "criteria": {"board": "Board.", "wait": "Wait."}}
+{"input": "The docks\nThe sign reads \"Closed\".", "instructions": "Choose one available action for this turn.", "criteria": {"wait": "Wait.", "board": "Board."}}
+{"input": "The docks\nLast observation: {\"light\":\"dim\"}", "instructions": "Choose one available action for this turn.", "criteria": {"board": "Board.", "wait": "Wait."}}
+{"input": "Windy Pass", "instructions": "Choose one available action for this turn.", "criteria": {"north": "North.", "south": "South.", "rest": "Rest."}}
+{"input": "Windy Pass\nThe sign reads \"Closed\".", "instructions": "Choose one available action for this turn.", "criteria": {"south": "South.", "rest": "Rest.", "north": "North."}}
+{"input": "Windy Pass\nLast observation: {\"light\":\"dim\"}", "instructions": "Choose one available action for this turn.", "criteria": {"rest": "Rest.", "north": "North.", "south": "South."}}
+{"input": "An old library", "instructions": "Choose one available action for this turn.", "criteria": {"read": "Read.", "return_book": "Return book.", "ask": "Ask.", "leave": "Leave."}}
+{"input": "An old library\nThe sign reads \"Closed\".", "instructions": "Choose one available action for this turn.", "criteria": {"return_book": "Return book.", "ask": "Ask.", "leave": "Leave.", "read": "Read."}}
+{"input": "An old library\nLast observation: {\"light\":\"dim\"}", "instructions": "Choose one available action for this turn.", "criteria": {"ask": "Ask.", "leave": "Leave.", "read": "Read.", "return_book": "Return book."}}
+{"input": "Tower \u2014 level 3", "instructions": "Choose one available action for this turn.", "criteria": {"west": "West.", "up": "Up.", "down": "Down.", "inspect": "Inspect.", "wait": "Wait."}}
+{"input": "Tower \u2014 level 3\nThe sign reads \"Closed\".", "instructions": "Choose one available action for this turn.", "criteria": {"up": "Up.", "down": "Down.", "inspect": "Inspect.", "wait": "Wait.", "west": "West."}}
+{"input": "Tower \u2014 level 3\nLast observation: {\"light\":\"dim\"}", "instructions": "Choose one available action for this turn.", "criteria": {"down": "Down.", "inspect": "Inspect.", "wait": "Wait.", "west": "West.", "up": "Up."}}

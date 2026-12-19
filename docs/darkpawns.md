@@ -41,3 +41,61 @@ This example route starts in Market Square. The operator chooses the route. The 
 Inspect the top-level status and the nested movement, shop, eat and equipment evidence. A purchase can succeed even if eating fails. No automatic retry occurs. Success requires matching visible worn equipment and matching carried item names and identifiers before and after the trip. This comparison cannot detect a swap between identical items or changes to hidden properties.
 
 Unset PAWN_DP_ROUTE to return to the single purchase demo. Both modes require a fresh journal for each run.
+
+## Opt-in autonomous bakery exploration
+
+With a fresh run path and `PAWN_DP_ROUTE` unset, set `PAWN_DP_EXPLORE=1` (or build and run `./examples/find-bread`) to enable `dp_find_bread` in place of `dp_shop`.
+
+```sh
+go build -o bin/pawn-mcp ./cmd/pawn-mcp
+go build -o bin/find-bread ./examples/find-bread
+export PAWN_DP_RUN="$(mktemp -d)/run.jsonl"
+./bin/find-bread
+```
+
+The harness gives the local model (`PAWN_MODEL_URL` + `PAWN_MODEL_ID`) only the mortal-observed room name, visible exit directions, and bounded compact history (no room or destination IDs). It caps navigation at 12 model calls, prevents repeating traversed edges, auto-inspects `list` on entering a visible bakery, and reuses the single guarded purchase decision and synced journal fence to buy and keep one loaf of bread without eating it.
+
+### Opt-in remote decision providers (`jev`, `openai`, `gemini`)
+
+Autonomous `dp_find_bread` defaults to the local loopback model (`PAWN_DP_PROVIDER` unset or `model`). To run `dp_find_bread` (via `pawn-mcp` or `./examples/find-bread`) against a remote decision API, you must explicitly select one provider AND opt in with `PAWN_DP_ALLOW_REMOTE=1` in the operator environment:
+
+| `PAWN_DP_PROVIDER` | Operator Key Env Var | Pinned Model | Pinned Endpoint |
+|---|---|---|---|
+| `jev` | `TYPESAFE_API_KEY` | `jev-1.16.0` | `https://api.typesafe.ai/v1/systemone` |
+| `openai` | `OPENAI_API_KEY` | `gpt-6-luna` | `https://api.openai.com/v1/decisions` |
+| `gemini` | `PAWN_GEMINI_API_KEY` | `gemini-decision-2` | `https://generativelanguage.googleapis.com/v1beta/decisions` |
+
+```sh
+export PAWN_DP_PROVIDER=jev
+export PAWN_DP_ALLOW_REMOTE=1
+export TYPESAFE_API_KEY=... # from operator secret manager
+export PAWN_DP_OPEN_ACTIONS=1
+export PAWN_DP_RUN="$(mktemp -d)/run.jsonl"
+./bin/find-bread
+```
+
+* **Mandatory opt-in:** Remote exploration without `PAWN_DP_ALLOW_REMOTE=1` fails closed (`remote_explore_not_allowed`) before creating a journal or issuing game commands. Standalone `dp_shop` with `PAWN_DP_PROVIDER=gemini` and strictly local-only `pawn-worker` remain unchanged.
+* **Single-provider pinning, no fallback, no retries:** One provider, pinned endpoint, pinned model, and operator credential are locked for the entire session across both navigation and purchase phases. Any refusal, HTTP/transport error, redirect, timeout, oversized body, or invalid response fails closed without retrying or falling back to another provider.
+* **Credential and prompt boundaries:** Operator API keys are read from the parent environment only and never forwarded to the `dp-play-mcp` game child process, logs, tool arguments, results, or errors. Navigation requests send only the bounded sanitized visible observation and supplied actions (`go north`, ..., `inspect shop list here`); purchase requests send the same synthetic shop observation and four choices (`inventory`, `buy_bread`, `look`, `wait`) used by standalone Gemini shop. Choice APIs require at least two options per call (setting `PAWN_DP_OPEN_ACTIONS=1` guarantees >=2 options in any room with at least one visible exit).
+* **Nonsecret evaluation evidence:** `dp_find_bread` records `provider` and `model_id` at the top level and per-decision `model_id` plus `choice_evidence` (`confidence`, `probabilities`, `input_tokens`, `latency_ms`) on each navigation step and on `shop`.
+
+### Open-actions mode and Memento v1 (offline read-only journal memory)
+
+Set `PAWN_DP_OPEN_ACTIONS=1` in autonomous `dp_find_bread` mode to offer every visible exit (including previously tried exits) in canonical order plus `inspect_shop` (even if already inspected) on every navigation decision without repeated-choice veto, while keeping the 12-call navigation cap, identical recent-history policy, automatic bakery `list`, and single guarded purchase limit.
+
+To supply offline local character memory from a previously completed successful `dp_find_bread` journal (`reserved`, `purchase_pending`, `completed` with balanced bread receipt) without dreaming or new MCP parameters, set the operator-only environment variables:
+
+```sh
+export PAWN_DP_OPEN_ACTIONS=1
+export PAWN_MEMENTO_WORLD=kir-test-v1
+export PAWN_MEMENTO_SOURCE=/absolute/path/to/prior-journal.jsonl
+export PAWN_MEMENTO_OWNER=Pippin
+export PAWN_MEMENTO_SOURCE_WORLD=kir-test-v1
+```
+
+* Leaving `PAWN_MEMENTO_SOURCE` unset keeps memory OFF and never opens any memory file.
+* `PAWN_MEMENTO_OWNER` and `PAWN_MEMENTO_SOURCE_WORLD` provide explicit operator consent and attribution for legacy journals lacking owner/world metadata. Cross-character, cross-world, self-referential (`PAWN_DP_RUN`), malformed, truncated, unbalanced, scripted, or conflicting journals fail closed before issuing game commands.
+* Only verified observed movement edges and the actual balanced bread receipt are extracted. Relevant past experience for the current room (such as the loop-erased prior successful path suffix from the last matching visit) is presented inside a delimited memory block as fallible prior-run facts, never with room IDs, file paths, credentials, raw text, option re-ordering, or hints outside the memory block. Live observations take precedence when exits or shop stock conflict with stale memory.
+* When active, `dp_find_bread` emits sanitized `memory` metadata (`schema_version`, `mode`, `source_digest`, `memory_digest`, and `references`) on the exploration result and per-decision step references without paths, passwords, raw text, or future-event fields.
+
+**Limitations (v1 vertical slice):** Read-only import of a single prior `dp_find_bread` journal only; no dreaming, remote consolidation, automatic journal discovery, multi-journal merging, or interactive forgetting/review workflow. Location lookup uses internal GMCP room numbers (never shown to the model), so renumbered rooms will not match prior experience.

@@ -75,11 +75,16 @@ func TestNewWorkerAdapterFromEnvOptInAndValidation(t *testing.T) {
 		{"non_loopback_model_url", harness.EnvModelURL, "https://api.example.com/v1/chat/completions"},
 		{"missing_model_id", harness.EnvModelID, ""},
 		{"remote_gemini_provider", EnvProvider, harness.PolicyGemini},
+		{"remote_jev_provider", EnvProvider, ProviderJev},
+		{"remote_openai_provider", EnvProvider, ProviderOpenAI},
 		{"unknown_provider", EnvProvider, "unsupported-provider"},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
 			setValidEnv()
+			t.Setenv(EnvAllowRemote, "1")
+			t.Setenv(EnvTypesafeKey, "super-secret-typesafe-key")
+			t.Setenv(EnvOpenAIKey, "super-secret-openai-key")
 			t.Setenv(harness.EnvGeminiKey, "super-secret-gemini-key")
 			t.Setenv(tc.key, tc.val)
 			adapter, enabled, err := NewWorkerAdapterFromEnv()
@@ -87,7 +92,7 @@ func TestNewWorkerAdapterFromEnvOptInAndValidation(t *testing.T) {
 				t.Fatalf("case %s: expected error with enabled=true, got adapter=%v enabled=%v err=%v", tc.name, adapter, enabled, err)
 			}
 			msg := err.Error()
-			for _, secret := range []string{"super-secret-pass", "super-secret-gemini-key", execPath, "18080", "api.example.com"} {
+			for _, secret := range []string{"super-secret-pass", "super-secret-gemini-key", "super-secret-typesafe-key", "super-secret-openai-key", execPath, "18080", "api.example.com"} {
 				if strings.Contains(msg, secret) {
 					t.Fatalf("case %s leaked secret %q in error %q", tc.name, secret, msg)
 				}

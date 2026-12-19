@@ -261,19 +261,33 @@ func BuildModelPrompt(step int, state ShopState) (string, string, string) {
 		step, gold, breadPrice, breadPrice,
 	)
 
+	return modelSystemPrompt, userPrompt, computePromptDigest(modelSystemPrompt, userPrompt)
+}
+
+func computePromptDigest(systemPrompt, userPrompt string) string {
 	messages := []chatMessage{
-		{Role: "system", Content: modelSystemPrompt},
+		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: userPrompt},
 	}
 	b, _ := json.Marshal(messages)
 	sum := sha256.Sum256(b)
-	digest := "sha256:" + hex.EncodeToString(sum[:])
-	return modelSystemPrompt, userPrompt, digest
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // ParseModelAction extracts the last stripped "action:" line value if present,
-// otherwise the entire trimmed output, and accepts exact allowed action keys only.
+// otherwise the entire trimmed output, and accepts exact allowed shop action keys only.
 func ParseModelAction(raw string) (string, bool) {
+	return ParseModelActionFromSet(raw, []string{
+		ModelActionInventory,
+		ModelActionBuyBread,
+		ModelActionLook,
+		ModelActionWait,
+	})
+}
+
+// ParseModelActionFromSet extracts the last stripped "action:" line value if present,
+// otherwise the entire trimmed output, and accepts only an exact match in allowed.
+func ParseModelActionFromSet(raw string, allowed []string) (string, bool) {
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 
@@ -291,19 +305,34 @@ func ParseModelAction(raw string) (string, bool) {
 		candidate = strings.TrimSpace(normalized)
 	}
 
-	switch candidate {
-	case ModelActionInventory, ModelActionBuyBread, ModelActionLook, ModelActionWait:
-		return candidate, true
-	default:
+	if candidate == "" {
 		return "", false
 	}
+	for _, key := range allowed {
+		if candidate == key {
+			return candidate, true
+		}
+	}
+	return "", false
 }
 
 // InvokeLocalModel executes one bounded, proxy-free, redirect-rejecting OpenAI-compatible
-// chat completion request against the validated loopback endpoint.
+// chat completion request against the validated loopback endpoint for the synthetic shop task.
 // It returns a non-nil error only if the caller's parent context was cancelled.
 // All provider failures and invalid model outputs are returned as sanitized ModelAttemptResult values.
 func InvokeLocalModel(ctx context.Context, cfg ModelConfig, step int, state ShopState, timeout time.Duration) (ModelAttemptResult, error) {
+	systemPrompt, userPrompt, _ := BuildModelPrompt(step, state)
+	return InvokeLocalModelWithPrompt(ctx, cfg, systemPrompt, userPrompt, []string{
+		ModelActionInventory,
+		ModelActionBuyBread,
+		ModelActionLook,
+		ModelActionWait,
+	}, timeout)
+}
+
+// InvokeLocalModelWithPrompt executes one bounded, proxy-free, redirect-rejecting OpenAI-compatible
+// chat completion request with caller-supplied system/user prompts and allowed action keys.
+func InvokeLocalModelWithPrompt(ctx context.Context, cfg ModelConfig, systemPrompt, userPrompt string, allowedKeys []string, timeout time.Duration) (ModelAttemptResult, error) {
 	if timeout <= 0 {
 		timeout = ModelDefaultTimeout
 	}
@@ -311,10 +340,9 @@ func InvokeLocalModel(ctx context.Context, cfg ModelConfig, step int, state Shop
 		return ModelAttemptResult{}, UnavailableError("request cancelled")
 	}
 
-	systemPrompt, userPrompt, promptDigest := BuildModelPrompt(step, state)
 	result := ModelAttemptResult{
 		ModelID:      cfg.ModelID,
-		PromptDigest: promptDigest,
+		PromptDigest: computePromptDigest(systemPrompt, userPrompt),
 	}
 
 	reqBody, err := json.Marshal(chatCompletionRequest{
@@ -447,7 +475,7 @@ func InvokeLocalModel(ctx context.Context, cfg ModelConfig, step int, state Shop
 		return result, nil
 	}
 
-	key, ok := ParseModelAction(rawContent)
+	key, ok := ParseModelActionFromSet(rawContent, allowedKeys)
 	if !ok {
 		result.Success = false
 		result.Error = ModelErrInvalidOutput

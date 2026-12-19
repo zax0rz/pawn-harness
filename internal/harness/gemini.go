@@ -44,6 +44,28 @@ func LoadPolicyConfig(policy string) (ModelConfig, error) {
 	}
 }
 
+// ShopDecisionPrompt builds the sanitized synthetic shop observation, instructions,
+// and four choice criteria shared by decision API providers.
+func ShopDecisionPrompt(step int, state ShopState) (string, string, map[string]string, error) {
+	if !state.GoldKnown || state.Gold == nil || state.BreadPrice <= 0 {
+		return "", "", nil, InvalidError("missing shop observation")
+	}
+	input := fmt.Sprintf("Step %d. Room: Bakery. Gold: %d. Loaves carried: %d. Bread costs %d gold.", step, *state.Gold, state.Bread, state.BreadPrice)
+	const instructions = "Your goal is to buy one loaf of bread. Choose the next action based on the observation."
+	criteria := map[string]string{
+		ModelActionInventory: "Check what you are carrying.",
+		ModelActionBuyBread:  "Buy one loaf at the listed price.",
+		ModelActionLook:      "Look around.",
+		ModelActionWait:      "Wait one turn.",
+	}
+	return input, instructions, criteria, nil
+}
+
+// DecisionPromptDigest computes the canonical SHA-256 digest of a decision API prompt.
+func DecisionPromptDigest(modelID, input, instructions string, criteria map[string]string) string {
+	return "sha256:" + hashCanonical([]any{modelID, input, instructions, criteria})
+}
+
 // InvokeGemini uses a fresh copy of the four shop criteria on every request.
 func InvokeGemini(ctx context.Context, cfg ModelConfig, step int, state ShopState, timeout time.Duration) (ModelAttemptResult, error) {
 	return invokeChoice(ctx, cfg, step, state, timeout, gemini.Decide)
@@ -57,8 +79,9 @@ func invokeChoice(ctx context.Context, cfg ModelConfig, step int, state ShopStat
 	if key == "" || cfg.ModelID != GeminiModel {
 		return ModelAttemptResult{}, UnavailableError("Gemini policy unavailable")
 	}
-	if !state.GoldKnown || state.Gold == nil || state.BreadPrice <= 0 {
-		return ModelAttemptResult{}, InvalidError("missing shop observation")
+	input, instructions, criteria, err := ShopDecisionPrompt(step, state)
+	if err != nil {
+		return ModelAttemptResult{}, err
 	}
 	if timeout <= 0 {
 		timeout = ModelDefaultTimeout
@@ -68,10 +91,7 @@ func invokeChoice(ctx context.Context, cfg ModelConfig, step int, state ShopStat
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	input := fmt.Sprintf("Step %d. Room: Bakery. Gold: %d. Loaves carried: %d. Bread costs %d gold.", step, *state.Gold, state.Bread, state.BreadPrice)
-	const instructions = "Your goal is to buy one loaf of bread. Choose the next action based on the observation."
-	criteria := map[string]string{ModelActionInventory: "Check what you are carrying.", ModelActionBuyBread: "Buy one loaf at the listed price.", ModelActionLook: "Look around.", ModelActionWait: "Wait one turn."}
-	a := ModelAttemptResult{ModelID: GeminiModel, PromptDigest: "sha256:" + hashCanonical([]any{GeminiModel, input, instructions, criteria}), Invoked: true}
+	a := ModelAttemptResult{ModelID: GeminiModel, PromptDigest: DecisionPromptDigest(GeminiModel, input, instructions, criteria), Invoked: true}
 	start := time.Now()
 	r, err := decide(ctx, key, input, instructions, criteria)
 	a.HTTPStatus = r.HTTPStatus
