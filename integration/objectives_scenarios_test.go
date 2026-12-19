@@ -250,9 +250,11 @@ func TestSightseeingPartialFailure(t *testing.T) {
 		if r := tr.step(p); r.Outcome != harness.StepSendUnknown {
 			t.Fatalf("want send_unknown, got %s", r.Outcome)
 		}
-		// The next policy choices start from home-bound moves: the harness must
-		// have verified Fish Market from observation, not resent "move east".
-		p2 := &navworld.Scripted{Choices: join(toHome, []string{"finish"})}
+		// A fresh policy (as after a restart) with the whole script: Scripted
+		// follows the durable step, so its next choice is the first home-bound
+		// move. The harness must have verified Fish Market from observation,
+		// not resent "move east".
+		p2 := &navworld.Scripted{Choices: join(toTower, toMarket, toHome, []string{"finish"})}
 		snap := tr.run(p2)
 		assertCompleted(t, snap)
 		tr.assertLedger(snap)
