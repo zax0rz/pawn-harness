@@ -20,6 +20,8 @@ const StepBusy = "busy"
 // ObjectiveStepOptions configures what the supervisor supplies to the policy.
 type ObjectiveStepOptions struct {
 	Memento bool
+	// Wayfinding enables Memento 2.1, including the base map.
+	Wayfinding bool
 	// ViewMode is ViewModeCurrentLeg (default) or ViewModeItinerary.
 	ViewMode string
 	// LeaseTTL is the driver lease duration (default DefaultObjectiveLeaseTTL).
@@ -146,11 +148,17 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 			}
 			ev, isStale := applyObservation(row, obs, now)
 			if !isStale {
-				if opts.Memento {
+				if opts.Memento || opts.Wayfinding {
 					if row.State.Map == nil {
 						row.State.Map = &travelMap{}
 					}
 					memory = row.State.Map.observe(obs, pending)
+					if opts.Wayfinding && memory != nil {
+						memory.Minor = 1
+						if row.State.CurrentLeg < len(row.State.Legs) {
+							memory.Route = row.State.Map.route(obs.RoomID, row.State.Legs[row.State.CurrentLeg].Label)
+						}
+					}
 				} else {
 					row.State.Map = nil
 				}
@@ -204,6 +212,7 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 	view := buildPolicyView(snap, viewMode)
 	if memory != nil {
 		copyView := *memory
+		copyView.Route = slices.Clone(memory.Route)
 		copyView.Exits = slices.Clone(memory.Exits)
 		copyView.Frontier = slices.Clone(memory.Frontier)
 		view.Memento = &copyView

@@ -105,7 +105,7 @@ The six operations are exposed as `pawn <op> --json` (one JSON object on stdin, 
 
 Set `PAWN_OBJECTIVE_MEMENTO=2` on each navigation worker, or set
 `Memento: true` in Go on `ObjectiveWorkerConfig` or `ObjectiveStepOptions`.
-Leave the variable unset for the original view. Other values are invalid.
+Set it to `2.1` for wayfinding as described below. Leave it unset for the original view. Other values are invalid.
 This is separate from the offline shop journal in Memento v1.
 
 The map belongs to one objective in the existing SQLite store. It survives
@@ -138,3 +138,28 @@ target coordinates or directions inferred from the world. It never changes
 the available actions, advances a leg, or sends a command. Existing scripted
 and mock policies can ignore it. Inspect `session.events` for the evidence
 shown at each decision. Only the policy view is suitable for a model.
+
+### Memento 2.1 · returning to a visited place
+
+Set `PAWN_OBJECTIVE_MEMENTO=2.1` or `Wayfinding: true` on the objective
+worker or step options. This enables the base map and adds `minor: 1` to
+the version 2 block. Keep the setting across worker restarts.
+
+If the current leg label exactly matches one previously visited room name,
+the policy can receive a `return_route` of up to 16 hops. Each hop has a
+`direction`, a visible `destination` name and a `tentative` flag. The
+supervisor updates the route on each fresh observation, after advancing
+the leg. The search has no access to the target ID.
+
+1. Search visible directions for a shortest path using recorded moves.
+2. If none fits, allow an untried direction whose last visible exit sign
+   matches a unique visited room. Mark that hop tentative. A name can
+   still refer to an unseen duplicate. The map never invents a reverse exit.
+3. Skip directions that disappeared, contradict the remembered destination
+   or most recently left the player in place. Ties follow observed exit order.
+
+A missing route is normal for a new destination, an ambiguous name,
+an already reached destination or a disconnected map. Tentative matches
+never become confirmed edges until supported by an actual send and fresh
+observation. The policy chooses each action, including when to finish.
+Neither matching a name nor receiving a route earns checkpoint credit.
