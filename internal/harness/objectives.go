@@ -362,7 +362,14 @@ func objectiveSnapshot(ctx context.Context, conn *sql.Conn, row objectiveRow) (O
 	st := row.State
 	legs := make([]ObjectiveLeg, len(st.Legs))
 	copy(legs, st.Legs)
-	hist := st.History
+	hist := append([]NavMove(nil), st.History...)
+	for i := range hist {
+		switch hist[i].Outcome {
+		case MoveOutcomeMoved, MoveOutcomeStayed:
+		default:
+			hist[i].Outcome = MoveOutcomeUnconfirmed
+		}
+	}
 	if hist == nil {
 		hist = []NavMove{}
 	}

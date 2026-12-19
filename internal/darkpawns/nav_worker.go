@@ -18,6 +18,9 @@ type LazyNavAdapter struct {
 	nav    *NavAdapter
 	sess   *Session
 	closed bool
+
+	// identityErr is the terminal identity failure, if any.
+	identityErr error
 }
 
 var _ harness.NavAdapter = (*LazyNavAdapter)(nil)
@@ -42,9 +45,22 @@ func (l *LazyNavAdapter) ensure(ctx context.Context) (*NavAdapter, error) {
 	if l.nav != nil {
 		return l.nav, nil
 	}
+	if l.identityErr != nil {
+		return nil, l.identityErr
+	}
 	sess, err := l.connect(ctx)
 	if err != nil {
 		return nil, harness.SanitizeError(err)
+	}
+	// Every (re)connect must prove it is the expected character before the
+	// session is exposed. No look, exits or move is sent for a wrong character;
+	// a mismatch is terminal so a bad login is not retried.
+	if l.charName != "" {
+		if err := sess.requireCharacter(l.charName); err != nil {
+			_ = sess.Close()
+			l.identityErr = err
+			return nil, err
+		}
 	}
 	l.sess = sess
 	l.nav = NewNavAdapter(sess)

@@ -413,7 +413,7 @@ func TestObjectiveItineraryViewShowsReachedMarksOnly(t *testing.T) {
 	if len(v.Itinerary) != 3 || !v.Itinerary[0].Reached || v.Itinerary[1].Reached || v.CurrentLeg != "Gamma" {
 		t.Fatalf("itinerary view %+v", v)
 	}
-	if len(v.History) != 1 || v.History[0] != (harness.NavMove{FromName: "Alpha", Direction: "east", ToName: "Beta"}) {
+	if len(v.History) != 1 || v.History[0] != (harness.NavMove{Outcome: harness.MoveOutcomeMoved, FromName: "Alpha", Direction: "east", ToName: "Beta"}) {
 		t.Fatalf("history %+v", v.History)
 	}
 }

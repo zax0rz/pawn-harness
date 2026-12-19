@@ -36,8 +36,15 @@ type NavLegView struct {
 	Reached bool   `json:"reached"`
 }
 
-// NavMove is one completed move in chronological history.
+const (
+	MoveOutcomeMoved       = "moved"
+	MoveOutcomeStayed      = "stayed"
+	MoveOutcomeUnconfirmed = "unconfirmed"
+)
+
+// NavMove records the observed result of an intent, without inferring a cause.
 type NavMove struct {
+	Outcome   string `json:"outcome"`
 	FromName  string `json:"from_name"`
 	Direction string `json:"direction"`
 	ToName    string `json:"to_name"`

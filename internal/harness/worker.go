@@ -342,7 +342,6 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 		return 0, nil
 	}
 	steps, stale := 0, 0
-	var unavailable error // set while every stale outcome in a row is an adapter failure
 	for !d.exhausted() {
 		if ctx.Err() != nil {
 			return steps, SanitizeError(ctx.Err())
@@ -362,10 +361,6 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 			if res.Outcome != StepStale {
 				return steps, err
 			}
-			// Adapter observation failure: count as stale and retry later.
-			unavailable = err
-		} else {
-			unavailable = nil
 		}
 		if res.Outcome == StepBusy || res.Outcome == StepPaused {
 			// Another driver holds the step lease, or the objective was paused
@@ -375,10 +370,8 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 		if res.Outcome == StepStale {
 			// An observation that changed nothing is not a step against the cap.
 			stale++
-			if stale >= objectiveWorkerMaxStale {
-				// Repeated adapter failures (dead server, bad credentials) are an
-				// error, not an idle pass, so --once exits non-zero.
-				return steps, unavailable
+			if retryErr := waitForFreshObservation(ctx, stale, objectiveWorkerMaxStale, err); retryErr != nil {
+				return steps, retryErr
 			}
 			continue
 		}
@@ -437,4 +430,22 @@ func (s *Service) nextRunnableObjectiveFor(ctx context.Context, characterID stri
 		return "", false, SanitizeError(err)
 	}
 	return id, id != "", nil
+}
+
+// Wait outside the step lease. Only retry observation, never the last move.
+func waitForFreshObservation(ctx context.Context, stale, limit int, cause error) error {
+	if stale >= limit {
+		if cause != nil {
+			return cause
+		}
+		return UnavailableError("objective observations remained stale")
+	}
+	timer := time.NewTimer(time.Duration(min(stale, 4)) * 250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return SanitizeError(ctx.Err())
+	case <-timer.C:
+		return nil
+	}
 }

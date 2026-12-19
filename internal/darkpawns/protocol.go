@@ -60,6 +60,10 @@ type statusSlot struct {
 	Seq         uint64
 	Gold        int
 	GoldPresent bool
+	// Name is the raw Char.Status "name" as reported. Only identity checks read
+	// it; it is never copied into observations, events or errors.
+	Name        string
+	NamePresent bool
 }
 
 type roomSlot struct {
@@ -231,9 +235,12 @@ func parseStatusSlot(state map[string]any) (statusSlot, error) {
 		return statusSlot{}, errProtocolData
 	}
 	if nameRaw, hasName := val["name"]; hasName && nameRaw != nil {
-		if _, ok := nameRaw.(string); !ok {
+		name, ok := nameRaw.(string)
+		if !ok {
 			return statusSlot{}, errProtocolData
 		}
+		out.Name = name
+		out.NamePresent = true
 	}
 	if goldRaw, hasGold := val["gold"]; hasGold && goldRaw != nil {
 		gold, ok := parseNonNegInt(goldRaw)

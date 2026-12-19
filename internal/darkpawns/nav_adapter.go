@@ -16,9 +16,10 @@ import (
 // harness.NavAdapter. The caller owns Connect and Close. It stores no credentials,
 // raw game text or model output, only the last accepted observation.
 type NavAdapter struct {
-	s    *Session
-	mu   sync.Mutex
-	last harness.NavObservation
+	s           *Session
+	mu          sync.Mutex
+	nextCommand time.Time
+	last        harness.NavObservation
 	// epoch places this adapter's sequence numbers above those of any earlier
 	// adapter: the GMCP room slot seq restarts with every dp-play-mcp process,
 	// but a restarted worker must still produce seqs above the persisted one.
@@ -56,7 +57,7 @@ var _ harness.NavAdapter = (*NavAdapter)(nil)
 
 // NewNavAdapter wraps an already connected Session.
 func NewNavAdapter(s *Session) *NavAdapter {
-	return &NavAdapter{s: s, epoch: uint64(time.Now().Unix()) << navSeqBits}
+	return &NavAdapter{s: s}
 }
 
 // Observe sends the player commands "look" and "exits" and maps a fresh GMCP room
@@ -71,6 +72,9 @@ func (a *NavAdapter) Observe(ctx context.Context) (harness.NavObservation, error
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	if err := a.pace(ctx); err != nil {
+		return harness.NavObservation{}, err
+	}
 	a.looks++
 	look, reason, err := a.s.sendCommand(ctx, "look")
 	if reason != "" || err != nil {
@@ -81,6 +85,9 @@ func (a *NavAdapter) Observe(ctx context.Context) (harness.NavObservation, error
 		return cloneNavObservation(a.last), nil
 	}
 
+	if err := a.pace(ctx); err != nil {
+		return harness.NavObservation{}, err
+	}
 	a.exits++
 	ex, reason, err := a.s.sendCommand(ctx, "exits")
 	if reason != "" || err != nil {
@@ -103,6 +110,10 @@ func (a *NavAdapter) Observe(ctx context.Context) (harness.NavObservation, error
 	for _, d := range dirs {
 		exits = append(exits, harness.NavExit{Direction: d, Name: names[d]})
 	}
+	// A restart in the same second can initially trail the previous worker.
+	// Advance the epoch only after an independently fresh room probe. Never
+	// re-stamp a cached observation just because the clock ticked.
+	a.epoch = max(a.epoch, uint64(max(time.Now().Unix(), 0))<<navSeqBits)
 	a.lastRaw = uint64(rm.Seq)
 	a.last = harness.NavObservation{
 		Seq:      a.epoch | uint64(rm.Seq),
@@ -130,6 +141,9 @@ func (a *NavAdapter) Send(ctx context.Context, command string) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if err := a.pace(ctx); err != nil {
+		return err
+	}
 	a.moves++
 	if _, reason, err := a.s.sendCommand(ctx, dir); reason != "" || err != nil {
 		return navTransportError(err)
@@ -193,3 +207,22 @@ func parseExitNames(text string) map[string]string {
 // roomNumberTag matches room-number annotations such as "[3001]" or "(#3001)"
 // that privileged output can append to exit names; they must not reach a policy.
 var roomNumberTag = regexp.MustCompile(`\s*[\[(]#?\s*\d+\s*[\])]`)
+
+// pace includes look and exits in the game's ten commands/second allowance.
+// Hold a.mu so concurrent callers cannot reserve the same send time.
+func (a *NavAdapter) pace(ctx context.Context) error {
+	if delay := time.Until(a.nextCommand); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.nextCommand = time.Now().Add(110 * time.Millisecond)
+	return nil
+}

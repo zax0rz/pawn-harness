@@ -370,10 +370,15 @@ func applyObservation(row *objectiveRow, obs NavObservation, now string) ([]pend
 	if !isObjectiveOpen(row.Status) {
 		return nil, false
 	}
-	if st.LastObservation != nil && obs.Seq <= st.LastObservation.Seq {
+	var lastSeq uint64
+	if st.LastObservation != nil {
+		lastSeq = st.LastObservation.Seq
+	}
+	// A new connection can have no usable room yet, even on its first probe.
+	if obs.Seq <= lastSeq {
 		st.StaleObservations++
 		return []pendingSessionEvent{{Type: EventObjectiveStaleObservation, Actor: ActorHarness, Summary: "stale observation ignored",
-			Data: map[string]any{"reason": ReasonStaleObservation, "seq": obs.Seq, "last_seq": st.LastObservation.Seq, "pending": pendingStatus(st.Pending)}}}, true
+			Data: map[string]any{"reason": ReasonStaleObservation, "seq": obs.Seq, "last_seq": lastSeq, "pending": pendingStatus(st.Pending)}}}, true
 	}
 	exits := make([]string, 0, len(obs.Exits))
 	for _, e := range obs.Exits {
@@ -387,9 +392,16 @@ func applyObservation(row *objectiveRow, obs NavObservation, now string) ([]pend
 		p.Status = IntentReconciled
 		moved := obs.RoomID != p.FromRoomID
 		arrivedByMove = moved
+		outcome := MoveOutcomeUnconfirmed
+		if prevStatus == IntentSent && p.FromRoomID != "" && obs.RoomID != "" {
+			outcome = MoveOutcomeStayed
+			if moved {
+				outcome = MoveOutcomeMoved
+			}
+		}
 		events = append(events, pendingSessionEvent{Type: EventObjectiveIntentReconciled, Actor: ActorHarness, Summary: "intent reconciled from observation",
-			Data: map[string]any{"intent_id": p.IntentID, "command": p.Command, "previous_status": prevStatus, "moved": moved, "seq": obs.Seq}})
-		st.History = append(st.History, NavMove{FromName: p.FromRoomName, Direction: strings.TrimPrefix(p.Command, NavMovePrefix), ToName: obs.RoomName})
+			Data: map[string]any{"intent_id": p.IntentID, "command": p.Command, "previous_status": prevStatus, "outcome": outcome, "moved": moved, "seq": obs.Seq}})
+		st.History = append(st.History, NavMove{Outcome: outcome, FromName: p.FromRoomName, Direction: strings.TrimPrefix(p.Command, NavMovePrefix), ToName: obs.RoomName})
 		st.Pending = nil
 		if len(st.History) > MaxObjectiveHistory {
 			st.History = st.History[len(st.History)-MaxObjectiveHistory:]
@@ -509,8 +521,8 @@ func (s *Service) RunObjective(ctx context.Context, objectiveID string, adapter 
 			return steps, nil
 		case StepStale:
 			stale++
-			if stale >= maxStale {
-				return steps, nil
+			if err := waitForFreshObservation(ctx, stale, maxStale, nil); err != nil {
+				return steps, err
 			}
 			continue
 		}
