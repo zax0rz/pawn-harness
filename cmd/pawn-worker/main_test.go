@@ -10,7 +10,7 @@ import (
 )
 
 func clearObjEnv(t *testing.T) {
-	for _, k := range []string{"PAWN_OBJECTIVE_DP", "PAWN_OBJECTIVE_WORLD", "PAWN_OBJECTIVE_SCRIPT", "PAWN_OBJECTIVE_VIEW", "PAWN_DP_WORKER"} {
+	for _, k := range []string{"PAWN_OBJECTIVE_MEMENTO", "PAWN_OBJECTIVE_DP", "PAWN_OBJECTIVE_WORLD", "PAWN_OBJECTIVE_SCRIPT", "PAWN_OBJECTIVE_VIEW", "PAWN_DP_WORKER"} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
@@ -22,6 +22,7 @@ func TestObjectiveDPEnvRejections(t *testing.T) {
 	script := filepath.Join(dir, "s.json")
 	_ = os.WriteFile(script, []byte(`["move east"]`), 0o600)
 	cases := map[string]map[string]string{
+		"bad memory":   {"PAWN_OBJECTIVE_MEMENTO": "1"},
 		"bad value":    {"PAWN_OBJECTIVE_DP": "true"},
 		"empty value":  {"PAWN_OBJECTIVE_DP": ""},
 		"both":         {"PAWN_OBJECTIVE_DP": "1", "PAWN_OBJECTIVE_WORLD": filepath.Join(dir, "w.json")},
@@ -66,7 +67,7 @@ func TestObjectiveDPValidEnvScriptedAndSeeker(t *testing.T) {
 	t.Setenv("PAWN_OBJECTIVE_DP", "1")
 
 	cfg, done, code := objectiveConfigFromEnv(3)
-	if code != 0 || cfg == nil || cfg.PolicyKind != "mock_seeker" || cfg.CharacterID != "Walker" || cfg.MaxStepsPerDrain != 3 {
+	if code != 0 || cfg == nil || cfg.Memento || cfg.PolicyKind != "mock_seeker" || cfg.CharacterID != "Walker" || cfg.MaxStepsPerDrain != 3 {
 		t.Fatalf("seeker cfg %+v code %d", cfg, code)
 	}
 	done() // never connected: closes cleanly
@@ -74,8 +75,9 @@ func TestObjectiveDPValidEnvScriptedAndSeeker(t *testing.T) {
 	script := filepath.Join(dir, "s.json")
 	_ = os.WriteFile(script, []byte(`["move east","finish"]`), 0o600)
 	t.Setenv("PAWN_OBJECTIVE_SCRIPT", script)
+	t.Setenv("PAWN_OBJECTIVE_MEMENTO", "2")
 	cfg, done, code = objectiveConfigFromEnv(0)
-	if code != 0 || cfg.PolicyKind != "scripted" {
+	if code != 0 || cfg == nil || !cfg.Memento || cfg.PolicyKind != "scripted" {
 		t.Fatalf("scripted cfg %+v code %d", cfg, code)
 	}
 	done()

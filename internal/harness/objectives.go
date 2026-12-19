@@ -233,6 +233,7 @@ type ObjectiveSnapshot struct {
 }
 
 type objectiveState struct {
+	Map               *travelMap       `json:"memento_v2,omitempty"`
 	Reason            string           `json:"reason"`
 	CurrentLeg        int              `json:"current_leg"`
 	Legs              []ObjectiveLeg   `json:"legs"`
