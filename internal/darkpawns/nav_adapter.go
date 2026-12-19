@@ -1,0 +1,154 @@
+package darkpawns
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/zax0rz/pawn-harness/internal/harness"
+)
+
+// NavAdapter exposes one connected Session to the objective manager as a
+// harness.NavAdapter. The caller owns Connect and Close. It stores no credentials,
+// raw game text or model output, only the last accepted observation.
+type NavAdapter struct {
+	s    *Session
+	mu   sync.Mutex
+	last harness.NavObservation
+}
+
+var _ harness.NavAdapter = (*NavAdapter)(nil)
+
+// NewNavAdapter wraps an already connected Session.
+func NewNavAdapter(s *Session) *NavAdapter {
+	return &NavAdapter{s: s}
+}
+
+// Observe sends the player commands "look" and "exits" and maps a fresh GMCP room
+// slot to a NavObservation. Seq is the room slot's own sequence. When the room slot
+// is stale, unknown, incomplete or not newer than the last observation, the previous
+// observation is returned unchanged so the harness treats it as stale. A newer Seq
+// is never fabricated. Destination room ids are never read.
+func (a *NavAdapter) Observe(ctx context.Context) (harness.NavObservation, error) {
+	if a == nil || a.s == nil {
+		return harness.NavObservation{}, harness.UnavailableError("darkpawns session is unavailable")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	look, reason, err := a.s.sendCommand(ctx, "look")
+	if reason != "" || err != nil {
+		return harness.NavObservation{}, navTransportError(err)
+	}
+	rm := look.State.Room
+	if !rm.Known || !rm.Fresh || !rm.NumPresent || !rm.NamePresent || rm.Name == "" || rm.Seq <= a.last.Seq {
+		return cloneNavObservation(a.last), nil
+	}
+
+	ex, reason, err := a.s.sendCommand(ctx, "exits")
+	if reason != "" || err != nil {
+		return harness.NavObservation{}, navTransportError(err)
+	}
+	if erm := ex.State.Room; erm.Known && erm.Fresh && erm.NumPresent && erm.Num != rm.Num {
+		// The character moved between the two commands; do not mix their evidence.
+		return cloneNavObservation(a.last), nil
+	}
+	dirs, ok := parseVisibleExits(look)
+	if !ok {
+		dirs, ok = parseVisibleExits(ex)
+	}
+	if !ok {
+		return cloneNavObservation(a.last), nil
+	}
+	names := parseExitNames(ex.Text)
+
+	exits := make([]harness.NavExit, 0, len(dirs))
+	for _, d := range dirs {
+		exits = append(exits, harness.NavExit{Direction: d, Name: names[d]})
+	}
+	a.last = harness.NavObservation{
+		Seq:      rm.Seq,
+		RoomID:   strconv.Itoa(rm.Num),
+		RoomName: rm.Name,
+		Exits:    exits,
+	}
+	return cloneNavObservation(a.last), nil
+}
+
+// Send accepts only "move <direction>" with a canonical direction and sends the bare
+// direction exactly once. A nil error means the command was handed to the game, not
+// that the character arrived. It never retries.
+func (a *NavAdapter) Send(ctx context.Context, command string) error {
+	if a == nil || a.s == nil {
+		return harness.UnavailableError("darkpawns session is unavailable")
+	}
+	rest, ok := strings.CutPrefix(command, "move ")
+	if !ok || rest == "" || strings.ContainsAny(rest, " \t\r\n") {
+		return harness.InvalidError("only 'move <direction>' is supported")
+	}
+	dir, ok := canonicalDirection(rest)
+	if !ok {
+		return harness.InvalidError("unsupported direction")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, reason, err := a.s.sendCommand(ctx, dir); reason != "" || err != nil {
+		return navTransportError(err)
+	}
+	return nil
+}
+
+func navTransportError(err error) error {
+	if err != nil {
+		return err
+	}
+	return harness.UnavailableError("darkpawns command failed")
+}
+
+func cloneNavObservation(o harness.NavObservation) harness.NavObservation {
+	o.Exits = slices.Clone(o.Exits)
+	return o
+}
+
+// parseExitNames reads visible neighbour names from the "Obvious exits:" block of
+// the player exits command ("north - Some Room"). Only text the player sees is used.
+func parseExitNames(text string) map[string]string {
+	out := map[string]string{}
+	lines := splitCleanLines(text)
+	header := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.EqualFold(strings.TrimSpace(lines[i]), "Obvious exits:") {
+			header = i
+			break
+		}
+	}
+	if header < 0 {
+		return out
+	}
+	for _, raw := range lines[header+1:] {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			if len(out) > 0 {
+				break
+			}
+			continue
+		}
+		left, right, found := strings.Cut(trimmed, "-")
+		if !found {
+			break
+		}
+		dir, ok := canonicalDirection(strings.ToLower(strings.TrimSpace(left)))
+		if !ok {
+			break
+		}
+		name := sanitizeRoomName(right)
+		if name == "" || strings.Contains(strings.ToLower(name), "too dark") {
+			out[dir] = ""
+			continue
+		}
+		out[dir] = name
+	}
+	return out
+}
