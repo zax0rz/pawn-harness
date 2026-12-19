@@ -54,7 +54,7 @@ Budgets: the step budget is checked before each decision; when it is spent the o
 
 A decision is void, recorded as `objective.withheld` and uncharged, if the objective or session revision changed while the policy was deciding (including a session pause and resume).
 
-Every `objective.decision` event records what the supervisor supplied (`view_mode`, legs shown, history length) and what the policy chose (`choice`, offered `options`). The policy never sees target `room_id`s or verification results beyond the reached marks the view mode allows.
+Every `objective.decision` event records what the supervisor supplied (`view_mode`, legs shown, history length) and what the policy chose (`choice`, offered `options`). The policy never sees a room id, current or target, nor an observation `seq`: its observation carries only the visible `room_name` and `exits`, and history carries names and directions. Room ids and sequence numbers stay in trusted verification state (`last_observation`, leg `evidence`, intents, `objective.observation` events), which supervisors read through `objective.attach` and `session.events` and which must not be rendered into a policy prompt. `objective.start` rejects a leg label that contains any target `room_id` as a word. The policy sees only the reached marks its view mode allows.
 
 ## Go surface
 
