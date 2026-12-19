@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/zax0rz/pawn-harness/internal/darkpawns"
 )
 
 func main() {
@@ -38,8 +39,8 @@ func validateEnv() error {
 	if v := os.Getenv("PAWN_DP_OPEN_ACTIONS"); v != "" && v != "1" {
 		return fmt.Errorf("PAWN_DP_OPEN_ACTIONS must be unset or 1")
 	}
-	if v := os.Getenv("PAWN_DP_PROVIDER"); v != "" && v != "model" {
-		return fmt.Errorf("find-bread only supports the local model provider")
+	if err := darkpawns.ValidateExploreProviderEnv(); err != nil {
+		return err
 	}
 	return nil
 }

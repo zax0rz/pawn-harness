@@ -53,7 +53,31 @@ export PAWN_DP_RUN="$(mktemp -d)/run.jsonl"
 ./bin/find-bread
 ```
 
-The harness gives the local model (`PAWN_MODEL_URL` + `PAWN_MODEL_ID`) only the mortal-observed room name, visible exit directions, and bounded compact history (no room or destination IDs). It caps navigation at 12 local model calls, prevents repeating traversed edges, auto-inspects `list` on entering a visible bakery, and reuses the single guarded purchase decision and synced journal fence to buy and keep one loaf of bread without eating it.
+The harness gives the local model (`PAWN_MODEL_URL` + `PAWN_MODEL_ID`) only the mortal-observed room name, visible exit directions, and bounded compact history (no room or destination IDs). It caps navigation at 12 model calls, prevents repeating traversed edges, auto-inspects `list` on entering a visible bakery, and reuses the single guarded purchase decision and synced journal fence to buy and keep one loaf of bread without eating it.
+
+### Opt-in remote decision providers (`jev`, `openai`, `gemini`)
+
+Autonomous `dp_find_bread` defaults to the local loopback model (`PAWN_DP_PROVIDER` unset or `model`). To run `dp_find_bread` (via `pawn-mcp` or `./examples/find-bread`) against a remote decision API, you must explicitly select one provider AND opt in with `PAWN_DP_ALLOW_REMOTE=1` in the operator environment:
+
+| `PAWN_DP_PROVIDER` | Operator Key Env Var | Pinned Model | Pinned Endpoint |
+|---|---|---|---|
+| `jev` | `TYPESAFE_API_KEY` | `jev-1.16.0` | `https://api.typesafe.ai/v1/systemone` |
+| `openai` | `OPENAI_API_KEY` | `gpt-6-luna` | `https://api.openai.com/v1/decisions` |
+| `gemini` | `PAWN_GEMINI_API_KEY` | `gemini-decision-2` | `https://generativelanguage.googleapis.com/v1beta/decisions` |
+
+```sh
+export PAWN_DP_PROVIDER=jev
+export PAWN_DP_ALLOW_REMOTE=1
+export TYPESAFE_API_KEY=... # from operator secret manager
+export PAWN_DP_OPEN_ACTIONS=1
+export PAWN_DP_RUN="$(mktemp -d)/run.jsonl"
+./bin/find-bread
+```
+
+* **Mandatory opt-in:** Remote exploration without `PAWN_DP_ALLOW_REMOTE=1` fails closed (`remote_explore_not_allowed`) before creating a journal or issuing game commands. Standalone `dp_shop` with `PAWN_DP_PROVIDER=gemini` and strictly local-only `pawn-worker` remain unchanged.
+* **Single-provider pinning, no fallback, no retries:** One provider, pinned endpoint, pinned model, and operator credential are locked for the entire session across both navigation and purchase phases. Any refusal, HTTP/transport error, redirect, timeout, oversized body, or invalid response fails closed without retrying or falling back to another provider.
+* **Credential and prompt boundaries:** Operator API keys are read from the parent environment only and never forwarded to the `dp-play-mcp` game child process, logs, tool arguments, results, or errors. Navigation requests send only the bounded sanitized visible observation and supplied actions (`go north`, ..., `inspect shop list here`); purchase requests send the same synthetic shop observation and four choices (`inventory`, `buy_bread`, `look`, `wait`) used by standalone Gemini shop. Choice APIs require at least two options per call (setting `PAWN_DP_OPEN_ACTIONS=1` guarantees >=2 options in any room with at least one visible exit).
+* **Nonsecret evaluation evidence:** `dp_find_bread` records `provider` and `model_id` at the top level and per-decision `model_id` plus `choice_evidence` (`confidence`, `probabilities`, `input_tokens`, `latency_ms`) on each navigation step and on `shop`.
 
 ### Open-actions mode and Memento v1 (offline read-only journal memory)
 

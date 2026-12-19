@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/zax0rz/pawn-harness/internal/harness"
 )
@@ -44,25 +45,26 @@ const exploreSystemPrompt = "You choose one action for a character exploring roo
 
 // ExploreStep records one sanitized exploration step and attributes who chose it.
 type ExploreStep struct {
-	Index           int                `json:"index"`
-	ChosenBy        string             `json:"chosen_by"`
-	Action          string             `json:"action"`
-	Command         string             `json:"command,omitempty"`
-	RoomBefore      int                `json:"room_before"`
-	RoomBeforeKnown bool               `json:"room_before_known"`
-	RoomAfter       int                `json:"room_after"`
-	RoomAfterKnown  bool               `json:"room_after_known"`
-	VisibleExits    []string           `json:"visible_exits,omitempty"`
-	OfferedActions  []string           `json:"offered_actions,omitempty"`
-	VisibleBakery   bool               `json:"visible_bakery,omitempty"`
-	Moved           bool               `json:"moved"`
-	Outcome         string             `json:"outcome"`
-	ModelInvoked    bool               `json:"model_invoked"`
-	ModelID         string             `json:"model_id,omitempty"`
-	PromptDigest    string             `json:"prompt_digest,omitempty"`
-	ParsedKey       string             `json:"parsed_key,omitempty"`
-	ModelError      string             `json:"model_error,omitempty"`
-	Memory          *ExploreStepMemory `json:"memory,omitempty"`
+	Index           int                     `json:"index"`
+	ChosenBy        string                  `json:"chosen_by"`
+	Action          string                  `json:"action"`
+	Command         string                  `json:"command,omitempty"`
+	RoomBefore      int                     `json:"room_before"`
+	RoomBeforeKnown bool                    `json:"room_before_known"`
+	RoomAfter       int                     `json:"room_after"`
+	RoomAfterKnown  bool                    `json:"room_after_known"`
+	VisibleExits    []string                `json:"visible_exits,omitempty"`
+	OfferedActions  []string                `json:"offered_actions,omitempty"`
+	VisibleBakery   bool                    `json:"visible_bakery,omitempty"`
+	Moved           bool                    `json:"moved"`
+	Outcome         string                  `json:"outcome"`
+	ModelInvoked    bool                    `json:"model_invoked"`
+	ModelID         string                  `json:"model_id,omitempty"`
+	PromptDigest    string                  `json:"prompt_digest,omitempty"`
+	ParsedKey       string                  `json:"parsed_key,omitempty"`
+	ModelError      string                  `json:"model_error,omitempty"`
+	Choice          *harness.ChoiceEvidence `json:"choice_evidence,omitempty"`
+	Memory          *ExploreStepMemory      `json:"memory,omitempty"`
 }
 
 // ExploreMovementEvidence summarizes sanitized autonomous navigation without raw game transcripts.
@@ -83,6 +85,8 @@ type ExploreMovementEvidence struct {
 type ExploreResult struct {
 	Status            string                  `json:"status"`
 	Reason            string                  `json:"reason"`
+	Provider          string                  `json:"provider,omitempty"`
+	ModelID           string                  `json:"model_id,omitempty"`
 	PurchaseDecisions int                     `json:"purchase_decisions"`
 	ShopChosenBy      string                  `json:"shop_chosen_by,omitempty"`
 	Memory            *ExploreMemoryEvidence  `json:"memory,omitempty"`
@@ -148,20 +152,19 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 	s.shopUsed = true
 	s.mu.Unlock()
 
-	// Autonomous exploration uses only the local loopback model provider.
-	if err := validateWorkerProviderEnv(); err != nil {
-		res.Reason = ReasonUnsupportedProvider
-		return res, harness.SanitizeError(err)
-	}
+	// Resolve and pin one provider (local model by default, or opted-in remote
+	// decision provider via PAWN_DP_PROVIDER + PAWN_DP_ALLOW_REMOTE=1) for both phases.
 	if s.getBeforeBuy() == nil {
 		res.Reason = ReasonBeforeBuyRequired
 		return res, harness.DeniedError("before-buy acknowledgement hook is required")
 	}
-	modelCfg, cfgErr := harness.LoadModelConfig()
-	if cfgErr != nil {
-		res.Reason = ReasonModelConfigMissing
-		return res, harness.SanitizeError(cfgErr)
+	backend, backendReason, backendErr := s.resolveExploreBackend()
+	if backendErr != nil || backendReason != "" {
+		res.Reason = backendReason
+		return res, backendErr
 	}
+	res.Provider = backend.provider
+	res.ModelID = backend.modelID
 	openActions, openErr := ValidateOpenActionsEnv()
 	if openErr != nil {
 		res.Reason = ReasonOpenActionsInvalid
@@ -248,7 +251,7 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 				return res, stopErr
 			}
 			if found {
-				return s.finishExplorePurchase(ctx, currentRoom, res)
+				return s.finishExplorePurchase(ctx, currentRoom, backend, res)
 			}
 			inspectedNoBread[currentRoom] = true
 			history = appendExploreHistory(history, exploreHistoryEntry{
@@ -298,16 +301,30 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 		}
 
 		navStepNum := res.Movement.NavCalls + 1
-		sysPrompt, userPrompt := buildExplorePrompt(
-			navStepNum, MaxExploreNavCalls,
-			currentRoomName, currentExits, offered,
-			inspectedNoBread[currentRoom],
-			currentRoom, triedEdges, history,
-			memoryBlock,
-		)
-
-		res.Movement.NavCalls++
-		attempt, invErr := s.invokePromptModel(ctx, modelCfg, sysPrompt, userPrompt, offered, s.modelTimeout)
+		var attempt harness.ModelAttemptResult
+		var invErr error
+		if backend.remote {
+			navInput := buildExploreObservation(
+				navStepNum, MaxExploreNavCalls,
+				currentRoomName, currentExits,
+				inspectedNoBread[currentRoom],
+				currentRoom, triedEdges, history,
+				memoryBlock,
+			)
+			attempt, invErr = backend.decideNav(ctx, navInput, offered)
+		} else {
+			sysPrompt, userPrompt := buildExplorePrompt(
+				navStepNum, MaxExploreNavCalls,
+				currentRoomName, currentExits, offered,
+				inspectedNoBread[currentRoom],
+				currentRoom, triedEdges, history,
+				memoryBlock,
+			)
+			attempt, invErr = s.invokePromptModel(ctx, backend.modelCfg, sysPrompt, userPrompt, offered, s.modelTimeout)
+		}
+		if attempt.Invoked {
+			res.Movement.NavCalls++
+		}
 
 		step := ExploreStep{
 			Index:           len(res.Movement.Steps) + 1,
@@ -321,6 +338,7 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 			PromptDigest:    attempt.PromptDigest,
 			ParsedKey:       attempt.ParsedKey,
 			ModelError:      attempt.Error,
+			Choice:          attempt.Choice,
 			Memory:          stepMemory,
 		}
 
@@ -366,7 +384,7 @@ func (s *Session) FindBread(ctx context.Context) (ExploreResult, error) {
 				return res, stopErr
 			}
 			if found {
-				return s.finishExplorePurchase(ctx, currentRoom, res)
+				return s.finishExplorePurchase(ctx, currentRoom, backend, res)
 			}
 			inspectedNoBread[currentRoom] = true
 			history = appendExploreHistory(history, exploreHistoryEntry{
@@ -570,12 +588,22 @@ func (s *Session) inspectShopInRoom(ctx context.Context, currentRoom int, prevRo
 	}
 }
 
-func (s *Session) finishExplorePurchase(ctx context.Context, currentRoom int, res ExploreResult) (ExploreResult, error) {
+func (s *Session) finishExplorePurchase(ctx context.Context, currentRoom int, backend *exploreBackend, res ExploreResult) (ExploreResult, error) {
 	res.Movement.BakeryFound = true
-	// Pin purchase decision to the local loopback model regardless of any later env mutation.
+	// Pin purchase decision to the single provider, model, and credentials resolved
+	// for this exploration session regardless of any later env mutation.
 	s.mu.Lock()
-	s.loadModelConfig = harness.LoadModelConfig
-	s.invokeModel = harness.InvokeLocalModel
+	if backend.remote {
+		cfg := harness.ModelConfig{ModelID: backend.modelID}
+		s.loadModelConfig = func() (harness.ModelConfig, error) { return cfg, nil }
+		s.invokeModel = func(ctx context.Context, _ harness.ModelConfig, step int, state harness.ShopState, _ time.Duration) (harness.ModelAttemptResult, error) {
+			return backend.decideShop(ctx, step, state)
+		}
+	} else {
+		cfg := backend.modelCfg
+		s.loadModelConfig = func() (harness.ModelConfig, error) { return cfg, nil }
+		s.invokeModel = harness.InvokeLocalModel
+	}
 	s.mu.Unlock()
 	shopRes, shopErr := s.runShop(ctx, true, currentRoom)
 	res.Shop = &shopRes
@@ -601,20 +629,20 @@ func appendExploreHistory(history []exploreHistoryEntry, entry exploreHistoryEnt
 	return history
 }
 
-// buildExplorePrompt renders the Pawn 0.10 compatible navigation prompt using ONLY
-// mortal-observed room name, canonical visible exit directions, and bounded observed
-// history. Numeric room IDs and destination IDs never appear in the prompt.
-func buildExplorePrompt(
+// buildExploreObservation renders the bounded, sanitized navigation observation
+// using ONLY mortal-observed room name, canonical visible exit directions, bounded
+// observed history, and optional sanitized character memory. Numeric room IDs and
+// destination IDs never appear in the observation.
+func buildExploreObservation(
 	stepNum, maxSteps int,
 	roomName string,
 	visibleExits []string,
-	offered []string,
 	shopInspected bool,
 	currentRoom int,
 	triedEdges map[exploreEdgeKey]exploreEdgeOutcome,
 	history []exploreHistoryEntry,
 	memoryBlock string,
-) (string, string) {
+) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Your goal this session: Find a bakery and buy one loaf of bread.\n\n")
 	fmt.Fprintf(&b, "Navigation step %d of %d.\n\n", stepNum, maxSteps)
@@ -663,14 +691,38 @@ func buildExplorePrompt(
 	if !wroteTried {
 		b.WriteString("- none\n")
 	}
-	b.WriteString("<<<END GAME TEXT>>>\n\n")
+	b.WriteString("<<<END GAME TEXT>>>")
 
 	if memoryBlock != "" {
-		b.WriteString(memoryBlock)
 		b.WriteString("\n\n")
+		b.WriteString(memoryBlock)
 	}
+	return b.String()
+}
 
-	b.WriteString("Options:\n")
+// buildExplorePrompt renders the Pawn 0.10 compatible navigation prompt using ONLY
+// mortal-observed room name, canonical visible exit directions, and bounded observed
+// history. Numeric room IDs and destination IDs never appear in the prompt.
+func buildExplorePrompt(
+	stepNum, maxSteps int,
+	roomName string,
+	visibleExits []string,
+	offered []string,
+	shopInspected bool,
+	currentRoom int,
+	triedEdges map[exploreEdgeKey]exploreEdgeOutcome,
+	history []exploreHistoryEntry,
+	memoryBlock string,
+) (string, string) {
+	var b strings.Builder
+	b.WriteString(buildExploreObservation(
+		stepNum, maxSteps,
+		roomName, visibleExits,
+		shopInspected,
+		currentRoom, triedEdges, history,
+		memoryBlock,
+	))
+	b.WriteString("\n\nOptions:\n")
 	for i, key := range offered {
 		if key == ActionInspectShop {
 			fmt.Fprintf(&b, "%d. [%s] inspect shop list here\n", i+1, key)

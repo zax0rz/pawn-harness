@@ -26,6 +26,8 @@ The policy and model ID are pinned to the run. Set the key in each process that 
 
 To use Gemini for the purchase step of the [Dark Pawns demo](darkpawns.md), also set `PAWN_DP_PROVIDER=gemini` in the operator environment. The default bridge uses the local model. The game and MCP transports remain local. The cloud request includes a synthetic bakery description, step number, gold, loaf count, price, objective and four fixed choices. Character identifiers, room text, credentials for the game, transcripts and other equipment stay out of that request.
 
+To use Gemini (or `jev`/`openai`) for opt-in autonomous `dp_find_bread` exploration, also set `PAWN_DP_ALLOW_REMOTE=1` as documented in [docs/darkpawns.md](darkpawns.md). Standalone `dp_shop` with `PAWN_DP_PROVIDER=gemini` does not require `PAWN_DP_ALLOW_REMOTE=1`.
+
 ## Reading results
 
 The provider scores inventory, buy_bread, look and wait. Only buy_bread can lead to a purchase. Inspect the actual command and receipt. A choice alone never proves a purchase. Successful responses include `choice_evidence` in fixture model attempts or bridge shop results with confidence, probabilities by action, input tokens (−1 if unavailable) and elapsed milliseconds. The raw field records the chosen key. The prompt digest covers the model, observation, instructions and criteria.

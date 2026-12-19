@@ -3,6 +3,7 @@ package darkpawns
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/zax0rz/pawn-harness/internal/gemini"
 	"github.com/zax0rz/pawn-harness/internal/harness"
 )
 
@@ -42,23 +44,27 @@ type promptModelInvokerFunc func(context.Context, harness.ModelConfig, string, s
 
 // Session manages a single local Dark Pawns MCP child process and game connection.
 type Session struct {
-	mu                sync.Mutex
-	closed            bool
-	shopUsed          bool
-	charName          string
-	lastSeq           uint64
-	beforeBuy         func() error
-	preBuyEvidence    harness.DarkPawnsShopDecisionEvidence
-	closeOnce         sync.Once
-	closeErr          error
-	caller            toolCaller
-	callTimeout       time.Duration
-	disconnectTimeout time.Duration
-	modelTimeout      time.Duration
-	waitMS            int
-	loadModelConfig   modelLoaderFunc
-	invokeModel       modelInvokerFunc
-	invokePromptModel promptModelInvokerFunc
+	mu                 sync.Mutex
+	closed             bool
+	shopUsed           bool
+	charName           string
+	lastSeq            uint64
+	beforeBuy          func() error
+	preBuyEvidence     harness.DarkPawnsShopDecisionEvidence
+	closeOnce          sync.Once
+	closeErr           error
+	caller             toolCaller
+	callTimeout        time.Duration
+	disconnectTimeout  time.Duration
+	modelTimeout       time.Duration
+	waitMS             int
+	loadModelConfig    modelLoaderFunc
+	invokeModel        modelInvokerFunc
+	invokePromptModel  promptModelInvokerFunc
+	exploreProviderRaw string
+	allowRemoteRaw     string
+	decisionTransport  http.RoundTripper
+	geminiDecide       func(context.Context, string, string, string, map[string]string) (gemini.Result, error)
 }
 
 // Connect validates Dark Pawns environment configuration, spawns the configured MCP
@@ -154,16 +160,19 @@ func connectWithCaller(ctx context.Context, caller toolCaller) (*Session, error)
 
 func newSession(caller toolCaller) *Session {
 	sess := &Session{
-		caller:            caller,
-		callTimeout:       defaultCallTimeout,
-		disconnectTimeout: defaultDisconnectTimeout,
-		modelTimeout:      defaultModelTimeout,
-		waitMS:            defaultSendWaitMS,
-		loadModelConfig:   harness.LoadModelConfig,
-		invokeModel:       harness.InvokeLocalModel,
-		invokePromptModel: harness.InvokeLocalModelWithPrompt,
+		caller:             caller,
+		callTimeout:        defaultCallTimeout,
+		disconnectTimeout:  defaultDisconnectTimeout,
+		modelTimeout:       defaultModelTimeout,
+		waitMS:             defaultSendWaitMS,
+		loadModelConfig:    harness.LoadModelConfig,
+		invokeModel:        harness.InvokeLocalModel,
+		invokePromptModel:  harness.InvokeLocalModelWithPrompt,
+		exploreProviderRaw: os.Getenv(EnvProvider),
+		allowRemoteRaw:     os.Getenv(EnvAllowRemote),
+		geminiDecide:       gemini.Decide,
 	}
-	switch os.Getenv("PAWN_DP_PROVIDER") {
+	switch sess.exploreProviderRaw {
 	case "", harness.PolicyModel:
 	case harness.PolicyGemini:
 		sess.loadModelConfig = func() (harness.ModelConfig, error) { return harness.LoadPolicyConfig(harness.PolicyGemini) }

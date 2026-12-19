@@ -622,12 +622,38 @@ func TestExploreFailClosedCases(t *testing.T) {
 			t.Fatalf("expected duplicate_explore_invocation conflict, got res=%+v err=%v", res2, err2)
 		}
 
-		t.Setenv(EnvProvider, harness.PolicyGemini)
-		sess2 := newSession(&stubCaller{})
-		sess2.SetBeforeBuy(func() error { return nil })
-		res3, err3 := sess2.FindBread(context.Background())
-		if err3 == nil || res3.Reason != ReasonUnsupportedProvider {
-			t.Fatalf("expected unsupported_provider, got res=%+v err=%v", res3, err3)
+		// Remote providers must be refused WITHOUT PAWN_DP_ALLOW_REMOTE=1.
+		for _, provider := range []string{ProviderJev, ProviderOpenAI, ProviderGemini} {
+			t.Setenv(EnvProvider, provider)
+			t.Setenv(EnvAllowRemote, "")
+			sessRemote := newSession(&stubCaller{})
+			sessRemote.SetBeforeBuy(func() error { return nil })
+			resRemote, errRemote := sessRemote.FindBread(context.Background())
+			if errRemote == nil || resRemote.Status != StatusBlocked || resRemote.Reason != ReasonRemoteExploreNotAllowed {
+				t.Fatalf("provider %q without opt-in: expected remote_explore_not_allowed, got res=%+v err=%v", provider, resRemote, errRemote)
+			}
+		}
+
+		// Invalid PAWN_DP_ALLOW_REMOTE values must fail closed even on local provider.
+		for _, badRemote := range []string{"0", "true", "yes"} {
+			t.Setenv(EnvProvider, ProviderModel)
+			t.Setenv(EnvAllowRemote, badRemote)
+			sessBadRemote := newSession(&stubCaller{})
+			sessBadRemote.SetBeforeBuy(func() error { return nil })
+			resBadRemote, errBadRemote := sessBadRemote.FindBread(context.Background())
+			if errBadRemote == nil || resBadRemote.Status != StatusBlocked || resBadRemote.Reason != ReasonRemoteExploreNotAllowed {
+				t.Fatalf("PAWN_DP_ALLOW_REMOTE=%q: expected remote_explore_not_allowed, got res=%+v err=%v", badRemote, resBadRemote, errBadRemote)
+			}
+		}
+
+		// Unknown provider must fail closed even WITH PAWN_DP_ALLOW_REMOTE=1.
+		t.Setenv(EnvProvider, "unknown-provider")
+		t.Setenv(EnvAllowRemote, "1")
+		sessUnknown := newSession(&stubCaller{})
+		sessUnknown.SetBeforeBuy(func() error { return nil })
+		resUnknown, errUnknown := sessUnknown.FindBread(context.Background())
+		if errUnknown == nil || resUnknown.Status != StatusBlocked || resUnknown.Reason != ReasonUnsupportedProvider {
+			t.Fatalf("expected unsupported_provider, got res=%+v err=%v", resUnknown, errUnknown)
 		}
 	})
 }

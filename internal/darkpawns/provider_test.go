@@ -9,6 +9,9 @@ import (
 // Never let an operator's live provider settings affect simulated game tests.
 func TestMain(m *testing.M) {
 	os.Unsetenv("PAWN_DP_PROVIDER")
+	os.Unsetenv(EnvAllowRemote)
+	os.Unsetenv(EnvTypesafeKey)
+	os.Unsetenv(EnvOpenAIKey)
 	os.Unsetenv(harness.EnvGeminiKey)
 	os.Exit(m.Run())
 }

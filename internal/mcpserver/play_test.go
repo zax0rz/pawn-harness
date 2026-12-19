@@ -187,19 +187,29 @@ func TestEnablePlayModesAndFailClosedConfig(t *testing.T) {
 		t.Fatalf("unexpected explore mode tools: %v", exploreTools)
 	}
 
-	// Conflicting or invalid PAWN_DP_EXPLORE / PAWN_DP_OPEN_ACTIONS must fail closed without creating journal.
+	// Conflicting or invalid PAWN_DP_EXPLORE / PAWN_DP_OPEN_ACTIONS / remote provider config
+	// must fail closed without creating journal.
 	for _, tc := range []struct {
 		name        string
 		explore     string
 		route       string
 		openActions string
+		provider    string
+		allowRemote string
 	}{
-		{"explore_with_route", "1", "east north", ""},
-		{"invalid_explore_value", "true", "", ""},
-		{"invalid_open_actions_value", "1", "", "true"},
+		{"explore_with_route", "1", "east north", "", "", ""},
+		{"invalid_explore_value", "true", "", "", "", ""},
+		{"invalid_open_actions_value", "1", "", "true", "", ""},
+		{"remote_jev_without_opt_in", "1", "", "", "jev", ""},
+		{"remote_openai_without_opt_in", "1", "", "", "openai", ""},
+		{"remote_gemini_without_opt_in", "1", "", "", "gemini", ""},
+		{"invalid_allow_remote_value", "1", "", "", "jev", "true"},
+		{"unknown_provider_with_opt_in", "1", "", "", "unknown", "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(darkpawns.EnvOpenActions, tc.openActions)
+			t.Setenv(darkpawns.EnvProvider, tc.provider)
+			t.Setenv(darkpawns.EnvAllowRemote, tc.allowRemote)
 			path := filepath.Join(t.TempDir(), "should-not-exist.jsonl")
 			cs, _ := listTools(t, tc.explore, tc.route, path)
 			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "dp_connect", Arguments: map[string]any{}})
@@ -215,4 +225,30 @@ func TestEnablePlayModesAndFailClosedConfig(t *testing.T) {
 			}
 		})
 	}
+
+	// Opted-in remote providers in explore mode pass EnablePlay config validation.
+	for _, provider := range []string{darkpawns.ProviderJev, darkpawns.ProviderOpenAI, darkpawns.ProviderGemini} {
+		t.Run("opted_in_explore_"+provider, func(t *testing.T) {
+			t.Setenv(darkpawns.EnvOpenActions, "")
+			t.Setenv(darkpawns.EnvProvider, provider)
+			t.Setenv(darkpawns.EnvAllowRemote, "1")
+			if err := darkpawns.ValidateExploreProviderEnv(); err != nil {
+				t.Fatalf("expected valid opted-in explore provider %q, got %v", provider, err)
+			}
+			_, tools := listTools(t, "1", "", filepath.Join(t.TempDir(), "opted-in.jsonl"))
+			if !slices.Equal(tools, []string{"dp_connect", "dp_disconnect", "dp_find_bread"}) {
+				t.Fatalf("unexpected tools for opted-in %q: %v", provider, tools)
+			}
+		})
+	}
+
+	// Standalone dp_shop with PAWN_DP_PROVIDER=gemini must remain intact WITHOUT PAWN_DP_ALLOW_REMOTE.
+	t.Run("standalone_gemini_shop_no_allow_remote", func(t *testing.T) {
+		t.Setenv(darkpawns.EnvProvider, darkpawns.ProviderGemini)
+		t.Setenv(darkpawns.EnvAllowRemote, "")
+		_, tools := listTools(t, "", "", filepath.Join(t.TempDir(), "gemini-shop.jsonl"))
+		if !slices.Equal(tools, []string{"dp_connect", "dp_disconnect", "dp_shop"}) {
+			t.Fatalf("unexpected tools for standalone gemini shop: %v", tools)
+		}
+	})
 }
