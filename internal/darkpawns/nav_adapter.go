@@ -17,6 +17,26 @@ type NavAdapter struct {
 	s    *Session
 	mu   sync.Mutex
 	last harness.NavObservation
+
+	looks, exits, moves int
+}
+
+// NavCommandCounts is how many commands a NavAdapter has sent, by kind.
+// Look and Exits are observation probes; Moves are direction commands.
+type NavCommandCounts struct {
+	Look  int `json:"look"`
+	Exits int `json:"exits"`
+	Moves int `json:"moves"`
+}
+
+// Counts returns the commands handed to the session so far. Failed sends count.
+func (a *NavAdapter) Counts() NavCommandCounts {
+	if a == nil {
+		return NavCommandCounts{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return NavCommandCounts{Look: a.looks, Exits: a.exits, Moves: a.moves}
 }
 
 var _ harness.NavAdapter = (*NavAdapter)(nil)
@@ -38,6 +58,7 @@ func (a *NavAdapter) Observe(ctx context.Context) (harness.NavObservation, error
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	a.looks++
 	look, reason, err := a.s.sendCommand(ctx, "look")
 	if reason != "" || err != nil {
 		return harness.NavObservation{}, navTransportError(err)
@@ -47,6 +68,7 @@ func (a *NavAdapter) Observe(ctx context.Context) (harness.NavObservation, error
 		return cloneNavObservation(a.last), nil
 	}
 
+	a.exits++
 	ex, reason, err := a.s.sendCommand(ctx, "exits")
 	if reason != "" || err != nil {
 		return harness.NavObservation{}, navTransportError(err)
@@ -94,6 +116,7 @@ func (a *NavAdapter) Send(ctx context.Context, command string) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.moves++
 	if _, reason, err := a.s.sendCommand(ctx, dir); reason != "" || err != nil {
 		return navTransportError(err)
 	}

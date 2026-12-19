@@ -139,3 +139,35 @@ func TestWorkerObjectivesNilLeavesStatsUnchanged(t *testing.T) {
 		t.Fatalf("objective should remain runnable: %v %v", ok, err)
 	}
 }
+
+func TestWorkerCharacterFilterSkipsOthersUntouched(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(filepath.Join(t.TempDir(), "cf.db"))
+	defer func() { _ = svc.Close() }()
+	obj := startWkObjective(t, svc) // character "walker"
+	world := &wkWorld{}
+
+	other := &ObjectiveWorkerConfig{Adapter: world, Policy: wkPolicy{}, CharacterID: "someone-else"}
+	if err := svc.RunWorker(ctx, WorkerOptions{Once: true, Objectives: other}); err != nil {
+		t.Fatal(err)
+	}
+	if len(world.sent) != 0 || world.seq != 0 {
+		t.Fatalf("non-matching objective was touched: sent=%v observes=%d", world.sent, world.seq)
+	}
+	snap, err := svc.ObjectiveAttach(ctx, ObjectiveAttachRequest{ObjectiveID: obj.ObjectiveID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Revision != obj.Revision || snap.Used.Steps != 0 {
+		t.Fatalf("objective mutated: rev %d->%d used=%+v", obj.Revision, snap.Revision, snap.Used)
+	}
+
+	match := &ObjectiveWorkerConfig{Adapter: world, Policy: wkPolicy{}, CharacterID: "walker"}
+	if err := svc.RunWorker(ctx, WorkerOptions{Once: true, Objectives: match}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = svc.ObjectiveAttach(ctx, ObjectiveAttachRequest{ObjectiveID: obj.ObjectiveID})
+	if err != nil || snap.Status != ObjectiveStatusCompleted {
+		t.Fatalf("matching character should complete: %+v err=%v", snap, err)
+	}
+}

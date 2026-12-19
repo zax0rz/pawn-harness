@@ -31,6 +31,9 @@ type ObjectiveWorkerConfig struct {
 	PolicyKind string
 	// MaxStepsPerDrain, when positive, caps objective steps for the lifetime of the worker process.
 	MaxStepsPerDrain int
+	// CharacterID, when non-empty, restricts the worker to objectives whose
+	// character_id equals it. Other objectives are skipped untouched.
+	CharacterID string
 }
 
 // objectiveWorkerMaxStale ends a drain pass after this many consecutive stale steps.
@@ -343,7 +346,7 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 		if ctx.Err() != nil {
 			return steps, SanitizeError(ctx.Err())
 		}
-		id, ok, err := s.NextRunnableObjective(ctx)
+		id, ok, err := s.nextRunnableObjectiveFor(ctx, d.cfg.CharacterID)
 		if err != nil {
 			return steps, err
 		}
@@ -378,4 +381,54 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 		stale = 0
 	}
 	return steps, nil
+}
+
+// nextRunnableObjectiveFor is NextRunnableObjective restricted to one character
+// when characterID is non-empty. Non-matching objectives are never read for update.
+func (s *Service) nextRunnableObjectiveFor(ctx context.Context, characterID string) (string, bool, error) {
+	if characterID == "" {
+		return s.NextRunnableObjective(ctx)
+	}
+	store, err := s.ensureStore(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	var id string
+	err = store.withReadTx(ctx, func(conn *sql.Conn) error {
+		rows, qerr := conn.QueryContext(ctx,
+			`SELECT o.objective_id FROM objectives o JOIN sessions s ON s.session_id = o.session_id
+			 WHERE o.status = 'active' AND s.status = 'active' AND o.character_id = ? ORDER BY o.id ASC LIMIT 100`, characterID)
+		if qerr != nil {
+			return qerr
+		}
+		var ids []string
+		for rows.Next() {
+			var oid string
+			if err := rows.Scan(&oid); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			ids = append(ids, oid)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		for _, oid := range ids {
+			row, err := getObjective(ctx, conn, oid)
+			if err != nil {
+				return err
+			}
+			if row != nil && !leaseHeldByOther(row.State.Lease, "", now) {
+				id = oid
+				return nil
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", false, SanitizeError(err)
+	}
+	return id, id != "", nil
 }
