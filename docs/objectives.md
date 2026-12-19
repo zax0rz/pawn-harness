@@ -42,7 +42,7 @@ All mutations take `request_id` and `expected_revision` (objective revision; `ob
 
 `(*Service).ObjectiveStep` runs one step against a `NavAdapter` and a `NavPolicy`. `RunObjective` loops it.
 
-0. **Lease.** Take the objective's step lease (default 2 minutes). Another driver holding an unexpired lease gets `busy` and does nothing. Every later write in the step checks the lease, so a driver whose lease expired cannot record an observation or reserve a command. Its proposal is recorded as `objective.withheld` with `lease_lost`, uncharged. The lease is released at the end of the step. This prevents one driver's observation, taken before another driver's send, from reconciling that send.
+0. **Lease.** Take the objective's step lease (default 2 minutes). Another driver holding an unexpired lease gets `busy` and does nothing. Every later write in the step checks that this driver still holds the lease token, so a driver whose lease was taken over after expiry cannot record an observation or reserve a command. Its proposal is recorded as `objective.withheld` with `lease_lost`, uncharged. The lease is released at the end of the step, or immediately when the step itself ends the objective. Reserving a command renews the lease, and `Send` runs with a deadline at three quarters of the renewed lease, so no other driver can take over while the command may still be in flight. A send result that still arrives after another driver reconciled the intent is recorded as `objective.command_late`. This prevents one driver's observation, taken before another driver's send, from reconciling that send. While the most recent objective's driver lease is live, `objective.start`, `assign` and `session.shop` on that session return `conflict`, even after `objective.stop`.
 1. **Reconcile.** If an intent is pending from a crashed worker, do not resend. Observe, record the observation, mark the intent `reconciled`, and continue.
 2. **Observe.** Fetch a fresh observation. An observation whose `seq` is not greater than the last accepted `seq` is `stale`. It is recorded and ignored for evidence. After a send, a stale observation leaves the intent pending and the step ends.
 3. **Verify.** If the observation matches the current leg target, attach evidence and advance. This happens before and independently of any policy call.
@@ -51,6 +51,8 @@ All mutations take `request_id` and `expected_revision` (objective revision; `ob
 6. **Finish.** A policy `finish` is recorded as a finish request from the policy and verified like a supervisor finish.
 
 Budgets: the step budget is checked before each decision; when it is spent the objective becomes `exhausted` after recording the last observation. A move when the command budget is spent exhausts the objective without sending. Exhaustion and stop with an unreconciled intent set `uncertain`.
+
+A decision is void, recorded as `objective.withheld` and uncharged, if the objective or session revision changed while the policy was deciding (including a session pause and resume).
 
 Every `objective.decision` event records what the supervisor supplied (`view_mode`, legs shown, history length) and what the policy chose (`choice`, offered `options`). The policy never sees target `room_id`s or verification results beyond the reached marks the view mode allows.
 
@@ -91,6 +93,6 @@ type NavPolicy interface {
 
 The six operations are exposed as `pawn <op> --json` (one JSON object on stdin, one JSON line on stdout) and as MCP tools with the same names. Both use `ObjectiveStartRequest`, `ObjectiveAttachRequest` and `ObjectiveControlRequest` and return `ObjectiveSnapshot`. The CLI rejects unknown fields (exit 2). Exit codes are 0, 2, 3, 4, 5 as elsewhere.
 
-`capabilities` lists the six operations in its top-level `operations`.
+`capabilities` lists the six operations in its top-level `operations` and adds an `objectives` block with the version, operations, limits and view modes.
 
-`pawn-worker` drives objectives only when opted in. `PAWN_OBJECTIVE_WORLD` (absolute path to a JSON state file) selects the synthetic `navworld` Town and its `Seeker` policy. `PAWN_OBJECTIVE_VIEW` is `current_leg` (default) or `itinerary`; anything else exits 2. `--objective-steps N` caps objective steps for the life of that process; `--once` still exits 0 when the cap is reached, and a later worker process continues from durable state. Without `PAWN_OBJECTIVE_WORLD` the worker is unchanged. In each drain pass the worker takes the oldest runnable objective, runs one step at a time, and stops after three consecutive stale outcomes.
+`pawn-worker` drives objectives only when opted in. `PAWN_OBJECTIVE_WORLD` (absolute path to a JSON state file) selects the synthetic `navworld` Town and its `Seeker` policy. `PAWN_OBJECTIVE_VIEW` is `current_leg` (default) or `itinerary`; anything else exits 2. `--objective-steps N` caps objective steps for the life of that process; `--once` still exits 0 when the cap is reached, and a later worker process continues from durable state. Without `PAWN_OBJECTIVE_WORLD` the worker is unchanged. In each drain pass the worker takes the oldest runnable objective whose step lease is free, runs one step at a time, and stops after three consecutive stale outcomes or when a step is `busy` or `paused`. Only steps that reach a decision or an exhaustion count against `--objective-steps`.

@@ -325,6 +325,9 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 			if sess.Status != SessionStatusIdle {
 				return ConflictError("session is not idle")
 			}
+			if err := refuseWhileObjectiveDriverLive(ctx, conn, sess.SessionID); err != nil {
+				return err
+			}
 			if sess.Revision != expectedSessionRev {
 				return ConflictError("stale expected_session_revision")
 			}

@@ -23,6 +23,10 @@ type ObjectiveStepOptions struct {
 	ViewMode string
 	// LeaseTTL is the driver lease duration (default DefaultObjectiveLeaseTTL).
 	LeaseTTL time.Duration
+	// PolicyKind labels who chose, e.g. "mock_seeker", "scripted", "local_model".
+	// It is recorded on every decision so mock results are never mistaken for
+	// model results. Empty records "unspecified".
+	PolicyKind string
 }
 
 // ObjectiveStepResult reports one driver step. Snapshot is the state after the step.
@@ -77,10 +81,14 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 	if err != nil {
 		return ObjectiveStepResult{}, UnavailableError("storage unavailable")
 	}
-	busy := false
+	busy, paused := false, false
 	snap, err = s.objectiveTx(ctx, "objective.lease", objectiveID, "", "", nil,
 		func(conn *sql.Conn, row *objectiveRow, sess *sessionRecord, now string) ([]pendingSessionEvent, error) {
 			if !isObjectiveOpen(row.Status) {
+				return nil, nil
+			}
+			if row.Status != ObjectiveStatusActive || sess.Status != SessionStatusActive {
+				paused = true
 				return nil, nil
 			}
 			t := time.Now().UTC()
@@ -99,6 +107,9 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 	}
 	if !isObjectiveOpen(snap.Status) {
 		return ObjectiveStepResult{Outcome: StepTerminal, Snapshot: snap}, nil
+	}
+	if paused {
+		return ObjectiveStepResult{Outcome: StepPaused, Snapshot: snap}, nil
 	}
 	defer func() {
 		// Release the lease and report the state after release, so the caller's
@@ -163,6 +174,7 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 					return nil, nil
 				}
 				outcome = StepExhausted
+				row.State.Lease = nil // terminal and nothing sent: free immediately
 				return exhaustObjective(row, ReasonStepsExhausted), nil
 			})
 		if err != nil {
@@ -176,9 +188,15 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 	choice, perr := policy.Choose(ctx, view)
 	choice = strings.TrimSpace(choice)
 	viewRevision := snap.Revision
+	policyKind := opts.PolicyKind
+	if policyKind == "" {
+		policyKind = "unspecified"
+	}
+	viewSessionRevision := snap.SessionRevision
 
 	var outcome, command string
 	var intentID string
+	var sendDeadline time.Time
 	snap, err = s.objectiveTx(ctx, "objective.decide", objectiveID, "", "", nil,
 		func(conn *sql.Conn, row *objectiveRow, sess *sessionRecord, now string) ([]pendingSessionEvent, error) {
 			st := &row.State
@@ -196,7 +214,7 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 			// Fence every choice, not only moves: a supervisor pause, stop or other
 			// change since the view was built voids the decision. It is recorded,
 			// uncharged, and has no effect.
-			if row.Status != ObjectiveStatusActive || sess.Status != SessionStatusActive || row.Revision != viewRevision {
+			if row.Status != ObjectiveStatusActive || sess.Status != SessionStatusActive || row.Revision != viewRevision || sess.Revision != viewSessionRevision {
 				outcome = StepWithheld
 				return []pendingSessionEvent{{Type: EventObjectiveWithheld, Actor: ActorGuard, Summary: "decision withheld: objective changed during decision",
 					Data: map[string]any{"origin": OriginGuard, "reason": ReasonNotActive, "choice": choice, "view_revision": viewRevision,
@@ -204,12 +222,14 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 			}
 			if st.Used.Steps >= st.Budget.MaxSteps {
 				outcome = StepExhausted
+				st.Lease = nil
 				return exhaustObjective(row, ReasonStepsExhausted), nil
 			}
 			st.Used.Steps++
 			step := st.Used.Steps
 			data := map[string]any{
-				"origin":         OriginModel,
+				"origin":         OriginPolicy,
+				"policy_kind":    policyKind,
 				"step":           step,
 				"view_mode":      view.ViewMode,
 				"current_leg":    view.CurrentLeg,
@@ -244,8 +264,9 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 				return events, nil
 			case choice == NavOptionFinish:
 				addDecision(NavOptionFinish)
-				events = append(events, finishObjective(row, OriginModel)...)
+				events = append(events, finishObjective(row, OriginPolicy)...)
 				if row.Status == ObjectiveStatusCompleted {
+					st.Lease = nil
 					outcome = StepFinishCompleted
 				} else {
 					outcome = StepFinishRejected
@@ -263,6 +284,7 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 			if st.Used.Commands >= st.Budget.MaxCommands {
 				addDecision(ReasonCommandsExhausted)
 				events = append(events, exhaustObjective(row, ReasonCommandsExhausted)...)
+				st.Lease = nil
 				outcome = StepExhausted
 				return events, nil
 			}
@@ -277,12 +299,17 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 				FromRoomID: from.RoomID, FromRoomName: from.RoomName, ObsSeqBefore: from.Seq,
 				Status: IntentReserved,
 			}
+			// Renew the lease for the send and bound Send well inside it, so no
+			// other driver can take over while this command may still be in flight.
+			t := time.Now().UTC()
+			st.Lease.Expires = t.Add(ttl).Format(time.RFC3339Nano)
+			sendDeadline = t.Add(ttl * 3 / 4)
 			intentID = id
 			command = choice
 			outcome = StepSent
 			addDecision("move")
 			events = append(events, pendingSessionEvent{Type: EventObjectiveCommandReserved, Actor: ActorHarness, Summary: "command reserved before send",
-				Data: map[string]any{"origin": OriginModel, "intent_id": id, "command": choice, "step": step, "commands": st.Used.Commands}})
+				Data: map[string]any{"origin": OriginPolicy, "policy_kind": policyKind, "intent_id": id, "command": choice, "step": step, "commands": st.Used.Commands}})
 			return events, nil
 		})
 	if err != nil {
@@ -294,15 +321,22 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 	}
 
 	// 5. Send exactly once, then record what is known. Arrival is not inferred.
-	sendErr := adapter.Send(ctx, command)
+	sendCtx, cancelSend := context.WithDeadline(ctx, sendDeadline)
+	sendErr := adapter.Send(sendCtx, command)
+	cancelSend()
 	result.Command = command
+	late := false
 	// Record the send result even if ctx was cancelled during Send, and even if
 	// the objective was stopped meanwhile: the world may have changed.
 	snap, err = s.objectiveTx(context.WithoutCancel(ctx), "objective.sent", objectiveID, "", "", nil,
 		func(conn *sql.Conn, row *objectiveRow, sess *sessionRecord, now string) ([]pendingSessionEvent, error) {
 			p := row.State.Pending
 			if p == nil || p.IntentID != intentID || p.Status != IntentReserved {
-				return nil, nil
+				// Another driver already reconciled this intent (only possible if
+				// Send ignored its deadline). Keep the late result on record.
+				late = true
+				return []pendingSessionEvent{{Type: EventObjectiveCommandLate, Actor: ActorHarness, Summary: "send result arrived after the intent was reconciled",
+					Data: map[string]any{"intent_id": intentID, "command": command, "send_error": sendErr != nil}}}, nil
 			}
 			if sendErr != nil {
 				p.Status = IntentUnknown
@@ -317,7 +351,9 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 		return ObjectiveStepResult{}, err
 	}
 	result.Snapshot = snap
-	if sendErr != nil {
+	if late {
+		result.Outcome = StepBusy
+	} else if sendErr != nil {
 		result.Outcome = StepSendUnknown
 	}
 	return result, nil

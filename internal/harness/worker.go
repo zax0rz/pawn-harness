@@ -27,6 +27,8 @@ type ObjectiveWorkerConfig struct {
 	Policy  NavPolicy
 	// ViewMode is ViewModeCurrentLeg (default) or ViewModeItinerary.
 	ViewMode string
+	// PolicyKind is recorded on every decision (see ObjectiveStepOptions.PolicyKind).
+	PolicyKind string
 	// MaxStepsPerDrain, when positive, caps objective steps for the lifetime of the worker process.
 	MaxStepsPerDrain int
 }
@@ -348,7 +350,7 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 		if !ok {
 			return steps, nil
 		}
-		res, err := s.ObjectiveStep(ctx, id, d.cfg.Adapter, d.cfg.Policy, ObjectiveStepOptions{ViewMode: d.cfg.ViewMode})
+		res, err := s.ObjectiveStep(ctx, id, d.cfg.Adapter, d.cfg.Policy, ObjectiveStepOptions{ViewMode: d.cfg.ViewMode, PolicyKind: d.cfg.PolicyKind})
 		if err != nil {
 			if ctx.Err() != nil {
 				return steps, SanitizeError(ctx.Err())
@@ -358,20 +360,21 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 			}
 			// Adapter observation failure: count as stale and retry later.
 		}
-		steps++
-		d.used++
 		if res.Outcome == StepBusy || res.Outcome == StepPaused {
 			// Another driver holds the step lease, or the objective was paused
-			// mid-step. End this pass; the poll backoff spaces the retry.
+			// mid-step. Not work: end this pass and let the poll backoff space the retry.
 			return steps, nil
 		}
 		if res.Outcome == StepStale {
+			// An observation that changed nothing is not a step against the cap.
 			stale++
 			if stale >= objectiveWorkerMaxStale {
 				return steps, nil
 			}
 			continue
 		}
+		steps++
+		d.used++
 		stale = 0
 	}
 	return steps, nil

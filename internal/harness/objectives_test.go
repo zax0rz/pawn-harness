@@ -552,3 +552,231 @@ func TestObjectiveCapabilitiesAdvertised(t *testing.T) {
 		t.Fatalf("objectives capability %+v", o)
 	}
 }
+
+type deadlineWorld struct {
+	*lineWorld
+	deadline time.Time
+	hasDL    bool
+	block    chan struct{}
+	entered  chan struct{}
+}
+
+func (d *deadlineWorld) Send(ctx context.Context, cmd string) error {
+	d.deadline, d.hasDL = ctx.Deadline()
+	if d.entered != nil {
+		close(d.entered)
+		select {
+		case <-d.block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return d.lineWorld.Send(ctx, cmd)
+}
+
+// Send is bounded inside the renewed lease, and while a driver is inside Send,
+// no other driver, new objective or assignment can act on the session even
+// after the objective is stopped.
+func TestObjectiveSendBoundedByLeaseAndGuardsSession(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	obj := startLineObjective(t, svc, roundTripLegs(), 10, 10)
+	w := &deadlineWorld{lineWorld: &lineWorld{pos: "A"}, block: make(chan struct{}), entered: make(chan struct{})}
+	ttl := 400 * time.Millisecond
+	start := time.Now()
+	done := make(chan harness.ObjectiveStepResult, 1)
+	go func() {
+		r, err := svc.ObjectiveStep(ctx, obj.ObjectiveID, w, &scripted{choices: []string{"move east"}}, harness.ObjectiveStepOptions{LeaseTTL: ttl})
+		if err != nil {
+			t.Error(err)
+		}
+		done <- r
+	}()
+	<-w.entered
+	if !w.hasDL || w.deadline.After(start.Add(ttl)) {
+		t.Fatalf("send deadline %v not inside lease (start %v ttl %v)", w.deadline, start, ttl)
+	}
+	cur, _ := svc.ObjectiveAttach(ctx, harness.ObjectiveAttachRequest{ObjectiveID: obj.ObjectiveID})
+	stopped, err := svc.ObjectiveStop(ctx, harness.ObjectiveControlRequest{ObjectiveID: obj.ObjectiveID, RequestID: "stop", ExpectedRevision: intPtr(cur.Revision)})
+	if err != nil || !stopped.Uncertain {
+		t.Fatalf("stop during send: %v %+v", err, stopped)
+	}
+	_, err = svc.ObjectiveStart(ctx, harness.ObjectiveStartRequest{SessionID: obj.SessionID, RequestID: "o2", ExpectedSessionRevision: intPtr(stopped.SessionRevision),
+		Legs: roundTripLegs(), Budget: harness.ObjectiveBudgetRequest{MaxSteps: intPtr(3), MaxCommands: intPtr(3)}})
+	assertErrorCode(t, err, harness.CodeConflict, 4)
+	_, err = svc.Assign(ctx, harness.AssignRequest{RequestID: "a", CharacterID: "walker", Objective: "buy bread", SessionID: obj.SessionID, ExpectedSessionRevision: intPtr(stopped.SessionRevision)})
+	assertErrorCode(t, err, harness.CodeConflict, 4)
+	r := <-done // Send returns at its deadline
+	if r.Outcome != harness.StepSendUnknown {
+		t.Fatalf("bounded send outcome %q", r.Outcome)
+	}
+	if _, err := svc.ObjectiveStart(ctx, harness.ObjectiveStartRequest{SessionID: obj.SessionID, RequestID: "o3", ExpectedSessionRevision: intPtr(stopped.SessionRevision),
+		Legs: roundTripLegs(), Budget: harness.ObjectiveBudgetRequest{MaxSteps: intPtr(3), MaxCommands: intPtr(3)}}); err != nil {
+		t.Fatalf("start after driver finished: %v", err)
+	}
+}
+
+// session.pause then session.resume while the policy is deciding voids the decision.
+func TestObjectiveSessionPauseResumeDuringDecisionVoids(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	obj := startLineObjective(t, svc, roundTripLegs(), 10, 10)
+	w := &lineWorld{pos: "A"}
+	g := &gatedPolicy{entered: make(chan struct{}), release: make(chan struct{}), choice: "move east"}
+	done := make(chan harness.ObjectiveStepResult, 1)
+	go func() {
+		r, _ := svc.ObjectiveStep(ctx, obj.ObjectiveID, w, g, harness.ObjectiveStepOptions{})
+		done <- r
+	}()
+	<-g.entered
+	if _, err := svc.SessionPause(ctx, harness.SessionControlRequest{SessionID: obj.SessionID, RequestID: "sp", ExpectedRevision: intPtr(obj.SessionRevision)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SessionResume(ctx, harness.SessionControlRequest{SessionID: obj.SessionID, RequestID: "sr", ExpectedRevision: intPtr(obj.SessionRevision + 1)}); err != nil {
+		t.Fatal(err)
+	}
+	close(g.release)
+	r := <-done
+	if r.Outcome != harness.StepWithheld || len(w.sent) != 0 || r.Snapshot.Used.Steps != 0 {
+		t.Fatalf("pre-pause decision executed: %+v sent=%v", r.Outcome, w.sent)
+	}
+}
+
+// A live lease on an older objective does not starve another session.
+func TestObjectiveNextRunnableSkipsLeased(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	o1 := startLineObjective(t, svc, roundTripLegs(), 10, 10)
+	s2, _ := svc.SessionStart(ctx, harness.SessionStartRequest{RequestID: "s2", CharacterID: "other"})
+	o2, err := svc.ObjectiveStart(ctx, harness.ObjectiveStartRequest{SessionID: s2.SessionID, RequestID: "o2", ExpectedSessionRevision: intPtr(1),
+		Legs: roundTripLegs(), Budget: harness.ObjectiveBudgetRequest{MaxSteps: intPtr(3), MaxCommands: intPtr(3)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &gatedPolicy{entered: make(chan struct{}), release: make(chan struct{}), choice: "hold"}
+	done := make(chan struct{})
+	go func() {
+		_, _ = svc.ObjectiveStep(ctx, o1.ObjectiveID, &lineWorld{pos: "A"}, g, harness.ObjectiveStepOptions{})
+		close(done)
+	}()
+	<-g.entered
+	id, ok, err := svc.NextRunnableObjective(ctx)
+	if err != nil || !ok || id != o2.ObjectiveID {
+		t.Fatalf("next runnable = %q %v %v, want %q", id, ok, err, o2.ObjectiveID)
+	}
+	close(g.release)
+	<-done
+}
+
+// replayWorld returns scripted observations verbatim, so a test can deliver a
+// delayed (old-seq) observation of the target room.
+type replayWorld struct {
+	obs  []harness.NavObservation
+	sent []string
+}
+
+func (r *replayWorld) Observe(ctx context.Context) (harness.NavObservation, error) {
+	o := r.obs[0]
+	if len(r.obs) > 1 {
+		r.obs = r.obs[1:]
+	}
+	return o, nil
+}
+func (r *replayWorld) Send(ctx context.Context, cmd string) error {
+	r.sent = append(r.sent, cmd)
+	return nil
+}
+
+// An observation of the target room that is not newer than the last accepted
+// one is stale and earns no credit, even though it names the right room.
+func TestObjectiveStaleObservationOfTargetRoomIsNotCredited(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	obj := startLineObjective(t, svc, roundTripLegs()[:1], 10, 10)
+	a := harness.NavObservation{Seq: 5, RoomID: "A", RoomName: "Alpha", Exits: lineEdges["A"]}
+	staleB := harness.NavObservation{Seq: 5, RoomID: "B", RoomName: "Beta", Exits: lineEdges["B"]}
+	freshB := harness.NavObservation{Seq: 6, RoomID: "B", RoomName: "Beta", Exits: lineEdges["B"]}
+	w := &replayWorld{obs: []harness.NavObservation{a, staleB, freshB}}
+	p := &scripted{choices: []string{"move east", "finish"}}
+	if r, _ := svc.ObjectiveStep(ctx, obj.ObjectiveID, w, p, harness.ObjectiveStepOptions{}); r.Outcome != harness.StepSent {
+		t.Fatalf("step 1 %s", r.Outcome)
+	}
+	r, _ := svc.ObjectiveStep(ctx, obj.ObjectiveID, w, p, harness.ObjectiveStepOptions{})
+	if r.Outcome != harness.StepStale || r.Snapshot.CurrentLeg != 0 || r.Snapshot.Legs[0].Evidence != nil {
+		t.Fatalf("stale target observation credited: %+v", r.Snapshot)
+	}
+	r, _ = svc.ObjectiveStep(ctx, obj.ObjectiveID, w, p, harness.ObjectiveStepOptions{})
+	if r.Outcome != harness.StepFinishCompleted || r.Snapshot.Legs[0].Evidence.ObservationSeq != 6 {
+		t.Fatalf("fresh observation: %+v", r)
+	}
+}
+
+// A supervisor stop while the policy is choosing a move voids the move.
+func TestObjectiveStopDuringMoveDecisionSendsNothing(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	obj := startLineObjective(t, svc, roundTripLegs(), 10, 10)
+	w := &lineWorld{pos: "A"}
+	g := &gatedPolicy{entered: make(chan struct{}), release: make(chan struct{}), choice: "move east"}
+	done := make(chan harness.ObjectiveStepResult, 1)
+	go func() {
+		r, _ := svc.ObjectiveStep(ctx, obj.ObjectiveID, w, g, harness.ObjectiveStepOptions{})
+		done <- r
+	}()
+	<-g.entered
+	cur, _ := svc.ObjectiveAttach(ctx, harness.ObjectiveAttachRequest{ObjectiveID: obj.ObjectiveID})
+	stopped, err := svc.ObjectiveStop(ctx, harness.ObjectiveControlRequest{ObjectiveID: obj.ObjectiveID, RequestID: "x", ExpectedRevision: intPtr(cur.Revision)})
+	if err != nil || stopped.Uncertain {
+		t.Fatalf("stop: %v %+v", err, stopped)
+	}
+	close(g.release)
+	r := <-done
+	if r.Outcome != harness.StepTerminal || len(w.sent) != 0 || r.Snapshot.Used.Commands != 0 {
+		t.Fatalf("move after stop: %+v sent=%v", r.Outcome, w.sent)
+	}
+}
+
+type panicWorld struct{ *lineWorld }
+
+func (p panicWorld) Send(ctx context.Context, cmd string) error { panic("worker killed before send") }
+
+// A driver killed after the reservation commits and before Send leaves the
+// intent reserved and its lease live. Another driver waits for the lease to
+// expire, then observes, reconciles without resending, and decides afresh.
+func TestObjectiveReservedIntentSurvivesDriverCrash(t *testing.T) {
+	svc, dbPath := newTestService(t)
+	ctx := context.Background()
+	obj := startLineObjective(t, svc, roundTripLegs()[:1], 10, 10)
+	w := &lineWorld{pos: "A"}
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = svc.ObjectiveStep(ctx, obj.ObjectiveID, panicWorld{w}, &scripted{choices: []string{"move east"}}, harness.ObjectiveStepOptions{LeaseTTL: 300 * time.Millisecond})
+	}()
+	snap, _ := svc.ObjectiveAttach(ctx, harness.ObjectiveAttachRequest{ObjectiveID: obj.ObjectiveID})
+	if snap.Pending == nil || snap.Pending.Status != harness.IntentReserved || len(w.sent) != 0 {
+		t.Fatalf("want reserved intent and nothing sent: %+v %v", snap.Pending, w.sent)
+	}
+	// In-process, the deferred lease release ran during the panic. A killed
+	// process leaves the lease live; that case is TestReservedIntentWaitsForDeadDriverLease.
+	svc2 := harness.NewService(dbPath)
+	defer svc2.Close()
+	p := &scripted{choices: []string{"move east", "finish"}}
+	res, err := svc2.RunObjective(ctx, obj.ObjectiveID, w, p, harness.ObjectiveRunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := res[len(res)-1].Snapshot
+	if final.Status != "completed" || len(w.sent) != 1 || final.Used.Commands != 2 {
+		t.Fatalf("after crash: %+v sent=%v", final, w.sent)
+	}
+	ev, _ := svc2.SessionEvents(ctx, harness.SessionEventsRequest{SessionID: obj.SessionID})
+	found := false
+	for _, e := range ev.Events {
+		if e.Type == harness.EventObjectiveIntentReconciled && e.Data["previous_status"] == harness.IntentReserved && e.Data["moved"] == false {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("reserved intent was not reconciled as not moved")
+	}
+}

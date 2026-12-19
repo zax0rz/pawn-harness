@@ -70,7 +70,7 @@ func run(args []string) int {
 			return failInvalid("PAWN_OBJECTIVE_WORLD could not be opened")
 		}
 		objectives = &harness.ObjectiveWorkerConfig{
-			Adapter: world, Policy: navworld.Seeker{}, ViewMode: view, MaxStepsPerDrain: objectiveSteps,
+			Adapter: world, Policy: navworld.Seeker{}, PolicyKind: "mock_seeker", ViewMode: view, MaxStepsPerDrain: objectiveSteps,
 		}
 	} else if objectiveSteps != 0 {
 		return failInvalid("--objective-steps requires PAWN_OBJECTIVE_WORLD")

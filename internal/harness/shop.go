@@ -150,6 +150,9 @@ func (s *Service) SessionShop(ctx context.Context, req SessionShopRequest) (Sess
 		if sess.Status != SessionStatusIdle {
 			return ConflictError("session is not idle")
 		}
+		if err := refuseWhileObjectiveDriverLive(ctx, conn, sess.SessionID); err != nil {
+			return err
+		}
 		if sess.Revision != expectedRev {
 			return ConflictError("stale expected_revision")
 		}

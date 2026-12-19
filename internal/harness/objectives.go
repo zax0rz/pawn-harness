@@ -52,6 +52,10 @@ const (
 	ReasonNotActive          = "not_active"
 	ReasonUnreconciledIntent = "unreconciled_intent"
 	ReasonLeaseLost          = "lease_lost"
+
+	// OriginPolicy attributes an objective decision to the configured NavPolicy,
+	// whatever its kind; policy_kind says whether it was a mock or a model.
+	OriginPolicy = "policy"
 )
 
 const (
@@ -73,6 +77,7 @@ const (
 	EventObjectiveStopped          = "objective.stopped"
 	EventObjectiveExhausted        = "objective.exhausted"
 	EventObjectiveWithheld         = "objective.withheld"
+	EventObjectiveCommandLate      = "objective.command_late"
 )
 
 // Step outcomes returned by ObjectiveStep.
@@ -520,17 +525,8 @@ func (s *Service) ObjectiveStart(ctx context.Context, req ObjectiveStartRequest)
 		if open != nil {
 			return ConflictError("session already has an open objective")
 		}
-		if prevID, err := latestObjectiveIDForSession(ctx, conn, sessionID); err != nil {
+		if err := refuseWhileObjectiveDriverLive(ctx, conn, sessionID); err != nil {
 			return err
-		} else if prevID != "" {
-			prev, err := getObjective(ctx, conn, prevID)
-			if err != nil {
-				return err
-			}
-			// A stopped objective's driver may still be inside Send.
-			if prev != nil && leaseHeldByOther(prev.State.Lease, "", time.Now().UTC()) {
-				return ConflictError("previous objective driver is still active")
-			}
 		}
 		objID, err := newObjectiveID()
 		if err != nil {
@@ -874,7 +870,7 @@ func actorForOrigin(origin string) string {
 	switch origin {
 	case OriginSupervisor:
 		return ActorSupervisor
-	case OriginModel:
+	case OriginModel, OriginPolicy:
 		return ActorPolicy
 	}
 	return ActorHarness
@@ -935,6 +931,24 @@ func stopOpenObjectiveForSession(ctx context.Context, conn *sql.Conn, sessionID,
 	return events, nil
 }
 
+// refuseWhileObjectiveDriverLive refuses new work on a session whose most recent
+// objective still has a live driver lease: a stopped objective's driver may
+// still be inside Send.
+func refuseWhileObjectiveDriverLive(ctx context.Context, conn *sql.Conn, sessionID string) error {
+	prevID, err := latestObjectiveIDForSession(ctx, conn, sessionID)
+	if err != nil || prevID == "" {
+		return err
+	}
+	prev, err := getObjective(ctx, conn, prevID)
+	if err != nil {
+		return err
+	}
+	if prev != nil && leaseHeldByOther(prev.State.Lease, "", time.Now().UTC()) {
+		return ConflictError("previous objective driver is still active")
+	}
+	return nil
+}
+
 // NextRunnableObjective returns the oldest active objective whose session is active.
 func (s *Service) NextRunnableObjective(ctx context.Context) (string, bool, error) {
 	store, err := s.ensureStore(ctx)
@@ -943,13 +957,39 @@ func (s *Service) NextRunnableObjective(ctx context.Context) (string, bool, erro
 	}
 	var id string
 	err = store.withReadTx(ctx, func(conn *sql.Conn) error {
-		qerr := conn.QueryRowContext(ctx,
+		rows, qerr := conn.QueryContext(ctx,
 			`SELECT o.objective_id FROM objectives o JOIN sessions s ON s.session_id = o.session_id
-			 WHERE o.status = 'active' AND s.status = 'active' ORDER BY o.id ASC LIMIT 1`).Scan(&id)
-		if errors.Is(qerr, sql.ErrNoRows) {
-			return nil
+			 WHERE o.status = 'active' AND s.status = 'active' ORDER BY o.id ASC LIMIT 100`)
+		if qerr != nil {
+			return qerr
 		}
-		return qerr
+		var ids []string
+		for rows.Next() {
+			var oid string
+			if err := rows.Scan(&oid); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			ids = append(ids, oid)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		// Skip objectives another live driver is stepping, so one busy or
+		// crashed driver cannot starve other sessions.
+		now := time.Now().UTC()
+		for _, oid := range ids {
+			row, err := getObjective(ctx, conn, oid)
+			if err != nil {
+				return err
+			}
+			if row != nil && !leaseHeldByOther(row.State.Lease, "", now) {
+				id = oid
+				return nil
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return "", false, SanitizeError(err)

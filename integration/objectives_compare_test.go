@@ -81,7 +81,7 @@ func runCompareArm(t *testing.T, fx compareFixture, mode string) compareArm {
 	spec.HideNames = fx.HideNames
 	w := navworld.New(spec)
 	rec := &navworld.Recorder{Inner: navworld.Seeker{}}
-	res, err := svc.RunObjective(ctx, obj.ObjectiveID, w, rec, harness.ObjectiveRunOptions{ObjectiveStepOptions: harness.ObjectiveStepOptions{ViewMode: mode}})
+	res, err := svc.RunObjective(ctx, obj.ObjectiveID, w, rec, harness.ObjectiveRunOptions{ObjectiveStepOptions: harness.ObjectiveStepOptions{ViewMode: mode, PolicyKind: "mock_seeker"}})
 	if err != nil {
 		t.Fatal(err)
 	}

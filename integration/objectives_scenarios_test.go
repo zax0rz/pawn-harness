@@ -78,7 +78,7 @@ func newTour(t *testing.T, persistWorld bool) *tour {
 
 func (tr *tour) step(p harness.NavPolicy) harness.ObjectiveStepResult {
 	tr.t.Helper()
-	r, err := tr.svc.ObjectiveStep(tr.ctx, tr.obj.ObjectiveID, tr.world, p, harness.ObjectiveStepOptions{})
+	r, err := tr.svc.ObjectiveStep(tr.ctx, tr.obj.ObjectiveID, tr.world, p, harness.ObjectiveStepOptions{PolicyKind: "mock"})
 	if err != nil {
 		tr.t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func (tr *tour) step(p harness.NavPolicy) harness.ObjectiveStepResult {
 
 func (tr *tour) run(p harness.NavPolicy) harness.ObjectiveSnapshot {
 	tr.t.Helper()
-	if _, err := tr.svc.RunObjective(tr.ctx, tr.obj.ObjectiveID, tr.world, p, harness.ObjectiveRunOptions{}); err != nil {
+	if _, err := tr.svc.RunObjective(tr.ctx, tr.obj.ObjectiveID, tr.world, p, harness.ObjectiveRunOptions{ObjectiveStepOptions: harness.ObjectiveStepOptions{PolicyKind: "mock"}}); err != nil {
 		tr.t.Fatal(err)
 	}
 	return tr.attach()
@@ -136,9 +136,13 @@ func (tr *tour) assertLedger(snap harness.ObjectiveSnapshot) {
 	if snap.Used.Commands != len(reserved) {
 		tr.t.Fatalf("ledger commands %d != reserved %d", snap.Used.Commands, len(reserved))
 	}
-	// Between two reservations there is always an accepted fresh observation.
+	// Between two reservations there is always an accepted fresh observation,
+	// and every decision is labelled as a mock.
 	sawObs := true
 	for _, ev := range tr.events() {
+		if ev.Type == harness.EventObjectiveDecision && ev.Data["policy_kind"] != "mock" {
+			tr.t.Fatalf("decision not labelled mock: %+v", ev.Data)
+		}
 		switch ev.Type {
 		case harness.EventObjectiveObservation:
 			sawObs = true
@@ -313,8 +317,10 @@ func TestSightseeingCancellation(t *testing.T) {
 	tr.assertLedger(tr.attach())
 }
 
-// restartingAdapter simulates a worker process that dies after the reservation
-// is committed but before the command reaches the world.
+// dieBeforeSend simulates a worker whose send fails before the command reaches
+// the world (Send returns an error). The intent is recorded unknown. A worker
+// killed between reservation and Send, leaving the intent reserved, is covered
+// by TestObjectiveReservedIntentSurvivesDriverCrash in internal/harness.
 type dieBeforeSend struct{ *navworld.World }
 
 var errProcessDied = errors.New("worker died before send")
@@ -345,7 +351,7 @@ func TestSightseeingWorkerRestartBetweenLegs(t *testing.T) {
 	}
 	tr.world = w2
 	sent := len(w2.Commands())
-	r, err := tr.svc.ObjectiveStep(tr.ctx, tr.obj.ObjectiveID, dieBeforeSend{w2}, policy(), harness.ObjectiveStepOptions{})
+	r, err := tr.svc.ObjectiveStep(tr.ctx, tr.obj.ObjectiveID, dieBeforeSend{w2}, policy(), harness.ObjectiveStepOptions{PolicyKind: "mock"})
 	if err != nil || r.Outcome != harness.StepSendUnknown || len(w2.Commands()) != sent {
 		t.Fatalf("worker 2: %v %+v", err, r.Outcome)
 	}
