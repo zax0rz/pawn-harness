@@ -22,6 +22,9 @@ type NavAdapter struct {
 	// epoch places this adapter's sequence numbers above those of any earlier
 	// adapter: the GMCP room slot seq restarts with every dp-play-mcp process,
 	// but a restarted worker must still produce seqs above the persisted one.
+	// Seconds keep every Seq below 2^53, so it survives JSON number decoding in
+	// event data. A restart within the same second yields stale observations,
+	// never false freshness.
 	epoch   uint64
 	lastRaw uint64
 
@@ -53,7 +56,7 @@ var _ harness.NavAdapter = (*NavAdapter)(nil)
 
 // NewNavAdapter wraps an already connected Session.
 func NewNavAdapter(s *Session) *NavAdapter {
-	return &NavAdapter{s: s, epoch: uint64(time.Now().UnixMilli()) << navSeqBits}
+	return &NavAdapter{s: s, epoch: uint64(time.Now().Unix()) << navSeqBits}
 }
 
 // Observe sends the player commands "look" and "exits" and maps a fresh GMCP room

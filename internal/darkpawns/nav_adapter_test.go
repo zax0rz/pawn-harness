@@ -314,7 +314,10 @@ func TestNavAdapterSeqSurvivesProcessRestart(t *testing.T) {
 		}
 		last = obs.Seq
 	}
-	time.Sleep(2 * time.Millisecond)
+	if last >= 1<<53 {
+		t.Fatalf("seq %d does not survive float64 JSON decoding", last)
+	}
+	time.Sleep(1100 * time.Millisecond)
 	f2 := newNavFake() // GMCP seq restarts
 	obs, err := newNavAdapterOverFake(f2).Observe(context.Background())
 	if err != nil {
