@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-labelledby="title">
+  <title id="title">Pawn Harness: a chess pawn at a command prompt</title>
+  <rect x="2" y="2" width="92" height="92" rx="14" fill="#1A1614" stroke="#A8201A" stroke-width="2"/>
+  <path d="M16 14h12m-12 0v9M85 84H73m12 0v-9" fill="none" stroke="#56504A" stroke-width="2"/>
+  <path d="M23 43l8 8-8 8m12 0h8" fill="none" stroke="#E8D39E" stroke-width="3" stroke-linecap="square"/>
+  <path d="M64 21h8v3h4v5h2v8h-2v5h-4v4h7v5H57v-5h7v-4h-4v-5h-2v-8h2v-5h4zM61 51h14v8h2v5h3v5h2v7H54v-7h2v-5h3v-5h2z" fill="#EFE7D6"/>
+  <path d="M64 28h4v4h-4zm-4 42h16v2H60z" fill="#56504A"/>
+</svg>
