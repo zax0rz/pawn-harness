@@ -1,6 +1,9 @@
 package harness
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 // NavObservation is one player-visible observation of the character's location.
 // Seq must strictly increase for each fresh observation; a repeated or lower Seq
@@ -40,14 +43,28 @@ type NavMove struct {
 	ToName    string `json:"to_name"`
 }
 
+// NavPolicyObservation is the part of an observation a policy may see: the
+// visible room name and exits. Room identifiers and observation sequence numbers
+// are trusted verification data and never reach a policy, its history, or any
+// prompt rendered from the view.
+type NavPolicyObservation struct {
+	RoomName string    `json:"room_name"`
+	Exits    []NavExit `json:"exits"`
+}
+
+// PolicyObservation strips verification-only fields from o.
+func PolicyObservation(o NavObservation) NavPolicyObservation {
+	return NavPolicyObservation{RoomName: o.RoomName, Exits: slices.Clone(o.Exits)}
+}
+
 // NavPolicyView is everything the supervisor supplies to the policy for one decision.
 type NavPolicyView struct {
-	ViewMode    string         `json:"view_mode"`
-	CurrentLeg  string         `json:"current_leg"`
-	Itinerary   []NavLegView   `json:"itinerary,omitempty"`
-	Observation NavObservation `json:"observation"`
-	History     []NavMove      `json:"history"`
-	Options     []string       `json:"options"`
+	ViewMode    string               `json:"view_mode"`
+	CurrentLeg  string               `json:"current_leg"`
+	Itinerary   []NavLegView         `json:"itinerary,omitempty"`
+	Observation NavPolicyObservation `json:"observation"`
+	History     []NavMove            `json:"history"`
+	Options     []string             `json:"options"`
 }
 
 // NavPolicy chooses exactly one of view.Options.

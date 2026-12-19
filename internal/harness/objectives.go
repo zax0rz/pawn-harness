@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Ordered objectives (objectives.v1). See docs/objectives.md.
@@ -469,6 +471,9 @@ func (s *Service) ObjectiveStart(ctx context.Context, req ObjectiveStartRequest)
 	for _, leg := range req.Legs {
 		if !validLegField(leg.Label, true) || !validLegField(leg.Target.RoomID, true) || !validLegField(leg.Target.RoomName, false) {
 			return ObjectiveSnapshot{}, InvalidError("each leg needs a label and target.room_id of at most 64 characters without surrounding spaces")
+		}
+		if labelNamesRoomID(leg.Label, req.Legs) {
+			return ObjectiveSnapshot{}, InvalidError("a leg label must not contain any target room_id: labels are shown to the policy, room ids are verification only")
 		}
 	}
 	if req.Budget.MaxSteps == nil || *req.Budget.MaxSteps < 1 || *req.Budget.MaxSteps > MaxObjectiveSteps {
@@ -995,4 +1000,16 @@ func (s *Service) NextRunnableObjective(ctx context.Context) (string, bool, erro
 		return "", false, SanitizeError(err)
 	}
 	return id, id != "", nil
+}
+
+// labelNamesRoomID reports whether label contains a target room id of any leg as
+// a whole word. Labels reach the policy; room ids must not.
+func labelNamesRoomID(label string, legs []ObjectiveLegSpec) bool {
+	words := strings.FieldsFunc(label, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' })
+	for _, l := range legs {
+		if slices.Contains(words, l.Target.RoomID) || label == l.Target.RoomID {
+			return true
+		}
+	}
+	return false
 }

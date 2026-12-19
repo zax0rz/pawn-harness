@@ -37,7 +37,7 @@ func (w *wkWorld) Send(_ context.Context, cmd string) error {
 type wkPolicy struct{}
 
 func (wkPolicy) Choose(_ context.Context, v NavPolicyView) (string, error) {
-	if v.Observation.RoomID == "R2" {
+	if v.Observation.RoomName == "Room 2" {
 		return "finish", nil
 	}
 	return "move east", nil

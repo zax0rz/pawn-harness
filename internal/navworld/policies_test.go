@@ -38,8 +38,12 @@ func observeFrom(t *testing.T, spec navworld.Spec, room string) harness.NavObser
 // offered builds the option list the manager contract describes: one move per
 // visible exit, then finish, then hold.
 func offered(obs harness.NavObservation) []string {
-	options := make([]string, 0, len(obs.Exits)+2)
-	for _, e := range obs.Exits {
+	return offeredExits(obs.Exits)
+}
+
+func offeredExits(exits []harness.NavExit) []string {
+	options := make([]string, 0, len(exits)+2)
+	for _, e := range exits {
 		options = append(options, harness.NavMovePrefix+e.Direction)
 	}
 	return append(options, finishOp, holdOp)
@@ -83,7 +87,7 @@ func TestSeekerFollowsVisibleTarget(t *testing.T) {
 	view := harness.NavPolicyView{
 		ViewMode:    harness.ViewModeCurrentLeg,
 		CurrentLeg:  navworld.ClockTowerName,
-		Observation: bridge,
+		Observation: harness.PolicyObservation(bridge),
 		Options:     offered(bridge),
 	}
 	if got := choose(t, seeker, view); got != "move north" {
@@ -105,8 +109,8 @@ func TestSeekerFollowsVisibleTarget(t *testing.T) {
 		}
 	}
 	swapped := navworld.Spec{Rooms: town.Rooms, Edges: edges, Start: navworld.HomeID}
-	view.Observation = observeFrom(t, swapped, navworld.BridgeID)
-	view.Options = offered(view.Observation)
+	view.Observation = harness.PolicyObservation(observeFrom(t, swapped, navworld.BridgeID))
+	view.Options = offeredExits(view.Observation.Exits)
 	if got := choose(t, seeker, view); got != "move east" {
 		t.Fatalf("Seeker at the Bridge with the decoy listed first = %q, want move east", got)
 	}
@@ -121,7 +125,7 @@ func TestSeekerFollowsVisibleTarget(t *testing.T) {
 			{Label: navworld.FishMarketName},
 			{Label: navworld.HomeName},
 		},
-		Observation: square,
+		Observation: harness.PolicyObservation(square),
 		Options:     offered(square),
 	}
 	if got := choose(t, seeker, view); got != "move east" {
@@ -135,8 +139,8 @@ func TestSeekerFollowsVisibleTarget(t *testing.T) {
 		Edges: []navworld.Edge{{From: "h", Dir: "north", To: "a"}, {From: "h", Dir: "east", To: "b"}},
 		Start: "h",
 	}
-	view.Observation = observeFrom(t, hub, "h")
-	view.Options = offered(view.Observation)
+	view.Observation = harness.PolicyObservation(observeFrom(t, hub, "h"))
+	view.Options = offeredExits(view.Observation.Exits)
 	view.Itinerary = []harness.NavLegView{{Label: "B"}, {Label: "A"}}
 	if got := choose(t, seeker, view); got != "move east" {
 		t.Fatalf("Seeker with B listed before A = %q, want move east", got)
@@ -152,9 +156,9 @@ func TestSeekerFollowsVisibleTarget(t *testing.T) {
 	view = harness.NavPolicyView{
 		ViewMode:    harness.ViewModeCurrentLeg,
 		CurrentLeg:  navworld.ClockTowerName,
-		Observation: observeFrom(t, hidden, navworld.BridgeID),
+		Observation: harness.PolicyObservation(observeFrom(t, hidden, navworld.BridgeID)),
 	}
-	view.Options = offered(view.Observation)
+	view.Options = offeredExits(view.Observation.Exits)
 	if got := choose(t, seeker, view); !strings.HasPrefix(got, "move ") {
 		t.Fatalf("Seeker with hidden names = %q, want a move and never finish", got)
 	}
@@ -166,7 +170,7 @@ func TestSeekerExplores(t *testing.T) {
 	view := harness.NavPolicyView{
 		ViewMode:    harness.ViewModeCurrentLeg,
 		CurrentLeg:  navworld.FishMarketName, // not visible from the Crossroads
-		Observation: crossroads,
+		Observation: harness.PolicyObservation(crossroads),
 		Options:     offered(crossroads),
 	}
 	// Histories are real walks from the Cottage, so the names behind the
@@ -224,7 +228,7 @@ func TestSeekerExplores(t *testing.T) {
 
 	// Dead end: the only exit reverses, and is still taken.
 	orchard := observeFrom(t, town, navworld.OrchardID)
-	view.Observation = orchard
+	view.Observation = harness.PolicyObservation(orchard)
 	view.Options = offered(orchard)
 	view.History = append(slices.Clone(all), harness.NavMove{FromName: "Crossroads", Direction: "west", ToName: "Orchard"})
 	if got := choose(t, seeker, view); got != "move east" {
@@ -234,7 +238,7 @@ func TestSeekerExplores(t *testing.T) {
 	// An exit reverses the last move by name as well as by direction, so
 	// after leaving the real Clock Tower both "Clock Tower" exits are skipped.
 	bridge := observeFrom(t, town, navworld.BridgeID)
-	view.Observation = bridge
+	view.Observation = harness.PolicyObservation(bridge)
 	view.Options = offered(bridge)
 	view.History = []harness.NavMove{
 		{FromName: "Lane", Direction: "north", ToName: "Crossroads"},
@@ -248,8 +252,8 @@ func TestSeekerExplores(t *testing.T) {
 	// With hidden names only the direction can tell.
 	hidden := town
 	hidden.HideNames = true
-	view.Observation = observeFrom(t, hidden, navworld.BridgeID)
-	view.Options = offered(view.Observation)
+	view.Observation = harness.PolicyObservation(observeFrom(t, hidden, navworld.BridgeID))
+	view.Options = offeredExits(view.Observation.Exits)
 	view.History = view.History[:2] // arrived from the Crossroads going north
 	if got := choose(t, seeker, view); got != "move north" {
 		t.Fatalf("hidden names, arrived going north: choice = %q, want move north (south reverses, north is first)", got)
@@ -261,7 +265,7 @@ func TestSeekerExplores(t *testing.T) {
 
 	// Offered options filter what may be chosen: with the two unseen exits to
 	// the north and east removed, the Orchard is the first offered unseen exit.
-	view.Observation = crossroads
+	view.Observation = harness.PolicyObservation(crossroads)
 	view.Options = without(offered(crossroads), "move north", "move east")
 	view.History = fromLane
 	if got := choose(t, seeker, view); got != "move west" {
@@ -293,7 +297,7 @@ func TestSeekerFinishOnlyWhenNothingLeft(t *testing.T) {
 	}
 	for _, tc := range cases {
 		view := tc.view
-		view.Observation = home
+		view.Observation = harness.PolicyObservation(home)
 		view.Options = offered(home)
 		got := choose(t, seeker, view)
 		if (got == finishOp) != tc.finish {
@@ -373,7 +377,7 @@ func TestSeekerChoiceIsAlwaysOffered(t *testing.T) {
 								ViewMode:    mode,
 								CurrentLeg:  currentLeg,
 								Itinerary:   itinerary,
-								Observation: obs,
+								Observation: harness.PolicyObservation(obs),
 								History:     history,
 							}
 							// Nothing left: current_leg mode with no current leg,
@@ -545,7 +549,7 @@ func drive(t *testing.T, w *navworld.World, policy harness.NavPolicy, mode strin
 		}
 
 		// The view reflects the state after verification.
-		view := harness.NavPolicyView{ViewMode: mode, Observation: obs, History: history}
+		view := harness.NavPolicyView{ViewMode: mode, Observation: harness.PolicyObservation(obs), History: history}
 		if mode == harness.ViewModeItinerary {
 			for i, l := range legs {
 				view.Itinerary = append(view.Itinerary, harness.NavLegView{Label: l.label, Reached: reached[i]})
@@ -765,7 +769,7 @@ func TestRecorderCapturesCallsAndCopies(t *testing.T) {
 		ViewMode:    harness.ViewModeItinerary,
 		CurrentLeg:  navworld.ClockTowerName,
 		Itinerary:   []harness.NavLegView{{Label: navworld.ClockTowerName}},
-		Observation: obs,
+		Observation: harness.PolicyObservation(obs),
 		History:     []harness.NavMove{{FromName: "Lane", Direction: "north", ToName: "Crossroads"}},
 		Options:     []string{"move north", finishOp, holdOp},
 	}
@@ -788,7 +792,7 @@ func TestRecorderCapturesCallsAndCopies(t *testing.T) {
 	if first.Itinerary[0].Label != navworld.ClockTowerName || first.History[0].ToName != "Crossroads" || first.Options[0] != "move north" || first.Observation.Exits[0].Name != navworld.ClockTowerName {
 		t.Fatalf("first recorded view was changed through the caller's slice: %+v", first)
 	}
-	if first.Observation.Seq != 3 || first.ViewMode != harness.ViewModeItinerary || first.CurrentLeg != navworld.ClockTowerName {
+	if first.Observation.RoomName != "Bridge" || first.ViewMode != harness.ViewModeItinerary || first.CurrentLeg != navworld.ClockTowerName {
 		t.Fatalf("first recorded view = %+v", first)
 	}
 	if second := calls[1].View; second.Itinerary[0].Label != "edited" {

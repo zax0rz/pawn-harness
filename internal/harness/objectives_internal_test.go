@@ -48,7 +48,7 @@ func TestReservedIntentWaitsForDeadDriverLease(t *testing.T) {
 	}
 	steps, cmds := 5, 5
 	obj, err := svc.ObjectiveStart(ctx, ObjectiveStartRequest{SessionID: sess.SessionID, RequestID: "o", ExpectedSessionRevision: &sess.Revision,
-		Legs: []ObjectiveLegSpec{{Label: "B", Target: LegTarget{RoomID: "B"}}}, Budget: ObjectiveBudgetRequest{MaxSteps: &steps, MaxCommands: &cmds}})
+		Legs: []ObjectiveLegSpec{{Label: "Beta", Target: LegTarget{RoomID: "B"}}}, Budget: ObjectiveBudgetRequest{MaxSteps: &steps, MaxCommands: &cmds}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -250,6 +250,6 @@ func cloneView(v harness.NavPolicyView) harness.NavPolicyView {
 	v.Itinerary = slices.Clone(v.Itinerary)
 	v.History = slices.Clone(v.History)
 	v.Options = slices.Clone(v.Options)
-	v.Observation = cloneObservation(v.Observation)
+	v.Observation.Exits = slices.Clone(v.Observation.Exits)
 	return v
 }

@@ -185,6 +185,10 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 
 	// 4. Decide. The view is built only from persisted, player-visible state.
 	view := buildPolicyView(snap, viewMode)
+	var viewObsSeq uint64
+	if snap.LastObservation != nil {
+		viewObsSeq = snap.LastObservation.Seq
+	}
 	choice, perr := policy.Choose(ctx, view)
 	choice = strings.TrimSpace(choice)
 	viewRevision := snap.Revision
@@ -235,7 +239,7 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 				"current_leg":    view.CurrentLeg,
 				"options":        slices.Clone(view.Options),
 				"history_len":    len(view.History),
-				"observation":    view.Observation.Seq,
+				"observation":    viewObsSeq,
 				"room_name":      view.Observation.RoomName,
 				"view_revision":  viewRevision,
 				"legs_supplied":  legsSupplied(view),
@@ -435,9 +439,9 @@ func exhaustObjective(row *objectiveRow, reason string) []pendingSessionEvent {
 }
 
 func buildPolicyView(snap ObjectiveSnapshot, mode string) NavPolicyView {
-	obs := NavObservation{}
+	obs := NavPolicyObservation{}
 	if snap.LastObservation != nil {
-		obs = cloneObservation(*snap.LastObservation)
+		obs = PolicyObservation(*snap.LastObservation)
 	}
 	view := NavPolicyView{ViewMode: mode, Observation: obs}
 	if snap.CurrentLeg < len(snap.Legs) {

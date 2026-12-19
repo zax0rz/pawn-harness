@@ -60,6 +60,9 @@ func compareFixtures() []compareFixture {
 	}
 }
 
+var townRoomIDs = []string{navworld.HomeID, navworld.LaneID, navworld.CrossroadsID, navworld.BridgeID, navworld.SquareID,
+	navworld.ClockTowerID, navworld.FishMarketID, navworld.OrchardID, navworld.DecoyClockTowerID, navworld.HarbourID}
+
 func runCompareArm(t *testing.T, fx compareFixture, mode string) compareArm {
 	t.Helper()
 	ctx := context.Background()
@@ -89,7 +92,6 @@ func runCompareArm(t *testing.T, fx compareFixture, mode string) compareArm {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = res
 	arm := compareArm{
 		Fixture: fx.Name, ViewMode: mode, Status: final.Status, Reason: final.Reason,
 		LegsReached: final.CurrentLeg, LegsTotal: len(final.Legs),
@@ -101,16 +103,20 @@ func runCompareArm(t *testing.T, fx compareFixture, mode string) compareArm {
 	for _, m := range final.History {
 		arm.Route = append(arm.Route, m.Direction)
 	}
-	calls := rec.Calls()
-	for _, c := range calls {
-		if c.View.Observation.RoomID == navworld.DecoyClockTowerID {
+	// Decoy visits are counted from trusted verification state: the observation
+	// each view was built from, which the policy itself never sees.
+	for _, r := range res {
+		if r.View != nil && r.Snapshot.LastObservation != nil && r.Snapshot.LastObservation.RoomID == navworld.DecoyClockTowerID {
 			arm.DecoyVisits++
 		}
-		// Invariant: the policy never sees a target room id.
+	}
+	calls := rec.Calls()
+	for _, c := range calls {
+		// Invariant: the policy never sees any room id, current or target.
 		b, _ := json.Marshal(c.View)
-		for _, l := range fx.Legs {
-			if strings.Contains(string(b), fmt.Sprintf("%q", l.Target.RoomID)) && c.View.Observation.RoomID != l.Target.RoomID {
-				t.Fatalf("view leaked target room id %s: %s", l.Target.RoomID, b)
+		for _, id := range townRoomIDs {
+			if strings.Contains(string(b), fmt.Sprintf("%q", id)) {
+				t.Fatalf("view leaked room id %s: %s", id, b)
 			}
 		}
 		if mode == harness.ViewModeCurrentLeg && len(c.View.Itinerary) != 0 {
