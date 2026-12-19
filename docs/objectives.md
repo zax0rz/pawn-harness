@@ -1,0 +1,96 @@
+# Ordered objectives (`objectives.v1`)
+
+An objective is an ordered list of legs bound to one durable session. Each leg names a place the character must be observed in. The harness verifies arrival from game observations only. A policy proposal, a sent command or a policy's claim of arrival never completes a leg. The objective finishes only when someone explicitly asks it to finish and every leg already has evidence.
+
+The manager knows nothing about bread, shops, a particular map or a route. It stores legs, budgets, command intents and evidence. A navigation adapter supplies observations. A policy supplies choices. The harness keeps them apart.
+
+## Model
+
+| Field | Meaning |
+|---|---|
+| `objective_id` | Stable opaque `obj_` ID. The same ID is used by CLI, MCP and the worker. |
+| `session_id` | Owning session. While the objective is open the session is `active` and accepts no `assign` or `session.shop`. |
+| `legs[]` | Ordered `{label, target}`. `target` has `room_id` and optional `room_name`. Every supplied field must match an observation. A same-name room with a different `room_id` never matches. |
+| `current_leg` | Index of the first leg without evidence. Equals `len(legs)` when every leg has evidence. |
+| `legs[i].evidence` | `{observation_seq, room_id, room_name, observed_at, step}` of the observation that satisfied the leg. Absent until verified. |
+| `budget` | `{max_steps, max_commands}`. A step is one policy decision cycle, including a hold. A command is one durable send reservation. |
+| `used` | `{steps, commands}` charged from the durable ledger. |
+| `status` | `active`, `paused`, `completed`, `stopped`, `exhausted`. `reason` says why. |
+| `pending` | The command intent that was reserved but not yet reconciled, if any. |
+| `finish` | `{requests, rejected}`. Requests before all legs have evidence are recorded and rejected. |
+| `last_observation` | Latest accepted observation: `seq`, `room_id`, `room_name`, `exits[]`. |
+| `history` | Chronological reconciled moves `{from_name, direction, to_name}` (last 64 kept, last 16 shown to the policy). |
+| `uncertain` | Set when the objective ended with an unreconciled intent. The command may or may not have reached the world. |
+| `driver_lease_until` | Expiry of the current driver's step lease, if a step is in progress. |
+
+Legs are verified in order. Moving into a later leg's room while an earlier leg is current is recorded as `objective.out_of_order` and earns no credit. Standing in the start room that is also the final leg does not count. A leg may repeat a room from an earlier leg, so a round trip ends with the start room as its last leg.
+
+## Operations
+
+All mutations take `request_id` and `expected_revision` (objective revision; `objective.start` takes `expected_session_revision`). Exact retries return the original result. A changed payload under the same `request_id` returns `conflict`. Exit codes match the rest of the CLI: 0, 2 invalid, 3 denied, 4 conflict, 5 unavailable.
+
+| Operation | Input | Result |
+|---|---|---|
+| `objective.start` | `session_id`, `request_id`, `expected_session_revision`, `legs`, `budget` | `ObjectiveSnapshot`. Session goes `idle` → `active`. |
+| `objective.attach` | `objective_id` | `ObjectiveSnapshot` (read only). |
+| `objective.pause` / `objective.resume` / `objective.stop` | `objective_id`, `request_id`, `expected_revision` | `ObjectiveSnapshot`. Stop is terminal and returns the session to `idle`. A stop with an unreconciled intent records `uncertain: true`. |
+| `objective.finish` | `objective_id`, `request_id`, `expected_revision` | `ObjectiveSnapshot`. Supervisor finish. Completes only when every leg has evidence and no intent is unreconciled. Otherwise records `objective.finish_rejected` and leaves the objective open. |
+
+`session.stop` stops the open objective too. `session.pause` blocks worker steps exactly like `objective.pause`. Events are appended to the session log, so `session.events` shows the whole history across objectives and runs.
+
+## Worker protocol
+
+`(*Service).ObjectiveStep` runs one step against a `NavAdapter` and a `NavPolicy`. `RunObjective` loops it.
+
+0. **Lease.** Take the objective's step lease (default 2 minutes). Another driver holding an unexpired lease gets `busy` and does nothing. Every later write in the step checks the lease, so a driver whose lease expired cannot record an observation or reserve a command. Its proposal is recorded as `objective.withheld` with `lease_lost`, uncharged. The lease is released at the end of the step. This prevents one driver's observation, taken before another driver's send, from reconciling that send.
+1. **Reconcile.** If an intent is pending from a crashed worker, do not resend. Observe, record the observation, mark the intent `reconciled`, and continue.
+2. **Observe.** Fetch a fresh observation. An observation whose `seq` is not greater than the last accepted `seq` is `stale`. It is recorded and ignored for evidence. After a send, a stale observation leaves the intent pending and the step ends.
+3. **Verify.** If the observation matches the current leg target, attach evidence and advance. This happens before and independently of any policy call.
+4. **Decide.** Charge one step. Build the policy view from the current observation, every visible exit, chronological move history and the leg context. `view_mode` is `current_leg` (only the current leg label) or `itinerary` (all leg labels with reached/pending marks). The policy returns `move <exit>`, `finish` or `hold`. A choice outside the offered options is recorded as `invalid_choice` and nothing is sent.
+5. **Reserve, send, record.** Charge one command and persist intent `reserved` before calling `Send`. After `Send` returns, mark it `sent`. If `Send` errors, mark `unknown`. The next step observes before deciding anything; the intent is never resent. A repeat of the same move is a new decision after a fresh observation, charged again.
+6. **Finish.** A policy `finish` is recorded as a finish request from the policy and verified like a supervisor finish.
+
+Budgets: the step budget is checked before each decision; when it is spent the objective becomes `exhausted` after recording the last observation. A move when the command budget is spent exhausts the objective without sending. Exhaustion and stop with an unreconciled intent set `uncertain`.
+
+Every `objective.decision` event records what the supervisor supplied (`view_mode`, legs shown, history length) and what the policy chose (`choice`, offered `options`). The policy never sees target `room_id`s or verification results beyond the reached marks the view mode allows.
+
+## Go surface
+
+```go
+type NavObservation struct {
+    Seq      uint64   // strictly increasing for fresh observations
+    RoomID   string
+    RoomName string
+    Exits    []NavExit // every visible exit, in game order
+}
+type NavExit struct { Direction, Name string } // Name may be "" when not visible
+
+type NavAdapter interface {
+    Observe(ctx context.Context) (NavObservation, error)
+    Send(ctx context.Context, command string) error
+}
+
+type NavPolicyView struct {
+    ViewMode    string        // "current_leg" | "itinerary"
+    CurrentLeg  string        // label
+    Itinerary   []NavLegView  // empty in current_leg mode
+    Observation NavObservation
+    History     []NavMove     // chronological, bounded
+    Options     []string      // "move <dir>" for every visible exit, then "finish", "hold"
+}
+type NavLegView struct { Label string; Reached bool }
+type NavMove struct { FromName, Direction, ToName string }
+type NavPolicy interface {
+    Choose(ctx context.Context, view NavPolicyView) (string, error)
+}
+```
+
+`(*Service).ObjectiveStep(ctx, objectiveID, adapter, policy, ObjectiveStepOptions{ViewMode, LeaseTTL})` performs one step and returns an `ObjectiveStepResult` with outcome `terminal`, `paused`, `busy`, `stale`, `hold`, `invalid_choice`, `policy_error`, `sent`, `send_unknown`, `finish_completed`, `finish_rejected`, `exhausted` or `withheld`. `RunObjective` loops until the objective ends, pauses, exhausts, another driver holds the lease, or three stale observations arrive in a row.
+
+## CLI, MCP and worker
+
+The six operations are exposed as `pawn <op> --json` (one JSON object on stdin, one JSON line on stdout) and as MCP tools with the same names. Both use `ObjectiveStartRequest`, `ObjectiveAttachRequest` and `ObjectiveControlRequest` and return `ObjectiveSnapshot`. The CLI rejects unknown fields (exit 2). Exit codes are 0, 2, 3, 4, 5 as elsewhere.
+
+`capabilities` lists the six operations in its top-level `operations`.
+
+`pawn-worker` drives objectives only when opted in. `PAWN_OBJECTIVE_WORLD` (absolute path to a JSON state file) selects the synthetic `navworld` Town and its `Seeker` policy. `PAWN_OBJECTIVE_VIEW` is `current_leg` (default) or `itinerary`; anything else exits 2. `--objective-steps N` caps objective steps for the life of that process; `--once` still exits 0 when the cap is reached, and a later worker process continues from durable state. Without `PAWN_OBJECTIVE_WORLD` the worker is unchanged. In each drain pass the worker takes the oldest runnable objective, runs one step at a time, and stops after three consecutive stale outcomes.

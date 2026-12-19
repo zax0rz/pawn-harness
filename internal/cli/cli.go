@@ -99,6 +99,36 @@ func Run(ctx context.Context, svc *harness.Service, args []string, stdin io.Read
 		if err = decodeStrict(raw, &req); err == nil {
 			result, err = svc.SessionShop(ctx, req)
 		}
+	case "objective.start":
+		var req harness.ObjectiveStartRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.ObjectiveStart(ctx, req)
+		}
+	case "objective.attach":
+		var req harness.ObjectiveAttachRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.ObjectiveAttach(ctx, req)
+		}
+	case "objective.pause":
+		var req harness.ObjectiveControlRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.ObjectivePause(ctx, req)
+		}
+	case "objective.resume":
+		var req harness.ObjectiveControlRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.ObjectiveResume(ctx, req)
+		}
+	case "objective.stop":
+		var req harness.ObjectiveControlRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.ObjectiveStop(ctx, req)
+		}
+	case "objective.finish":
+		var req harness.ObjectiveControlRequest
+		if err = decodeStrict(raw, &req); err == nil {
+			result, err = svc.ObjectiveFinish(ctx, req)
+		}
 	default:
 		err = harness.InvalidError("unknown operation")
 	}

@@ -1,17 +1,20 @@
 package mcpserver_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/zax0rz/pawn-harness/internal/cli"
 	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/mcpserver"
 )
@@ -64,7 +67,7 @@ func TestMCPToolsMatchServiceSchemaAndSemantics(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "mcp.db")
 	session, _ := connectTestMCP(t, dbPath)
 
-	// Verify exact 14 registered tools (6 run operations + 8 session operations).
+	// Verify exact 20 registered tools (6 run, 8 session and 6 objective operations).
 	listRes, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
@@ -78,7 +81,10 @@ func TestMCPToolsMatchServiceSchemaAndSemantics(t *testing.T) {
 		"assign", "capabilities", "events", "intervene", "observe", "review",
 		"session.attach", "session.events", "session.list", "session.pause",
 		"session.resume", "session.shop", "session.start", "session.stop",
+		"objective.attach", "objective.finish", "objective.pause",
+		"objective.resume", "objective.start", "objective.stop",
 	}
+	slices.Sort(wantNames)
 	if !reflect.DeepEqual(names, wantNames) {
 		t.Fatalf("MCP tool names = %v, want %v", names, wantNames)
 	}
@@ -792,5 +798,126 @@ func TestGeminiDiscoveryAndMissingGold(t *testing.T) {
 	denied := call("intervene", map[string]any{"run_id": run.RunID, "request_id": "after-disable", "expected_revision": run.Revision, "gold": 5})
 	if !denied.IsError {
 		t.Fatal("disabled policy resumed")
+	}
+}
+
+var idPattern = regexp.MustCompile(`(ses|obj)_[0-9a-f]+`)
+
+func normalizeObjectiveJSON(t *testing.T, raw string) string {
+	t.Helper()
+	raw = idPattern.ReplaceAllString(raw, "$1_ID")
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatalf("normalize %q: %v", raw, err)
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// TestObjectiveCLIMCPParity runs the same operations through the CLI and MCP on
+// separate stores and requires identical normalized results and error classes.
+func TestObjectiveCLIMCPParity(t *testing.T) {
+	ctx := context.Background()
+	cliSvc := harness.NewService(filepath.Join(t.TempDir(), "cli.db"))
+	defer func() { _ = cliSvc.Close() }()
+	mcpSess, _ := connectTestMCP(t, filepath.Join(t.TempDir(), "mcp.db"))
+
+	runCLI := func(op string, body map[string]any) (int, string) {
+		b, _ := json.Marshal(body)
+		var out, errb bytes.Buffer
+		code := cli.Run(ctx, cliSvc, []string{op, "--json"}, bytes.NewReader(b), &out, &errb)
+		return code, strings.TrimSpace(out.String())
+	}
+	callMCP := func(op string, body map[string]any) (int, string) {
+		res, err := mcpSess.CallTool(ctx, &mcp.CallToolParams{Name: op, Arguments: body})
+		if err != nil {
+			// Schema validation failures surface as protocol errors: invalid.
+			return 2, err.Error()
+		}
+		if res.IsError {
+			var env harness.ErrorEnvelope
+			txt := res.Content[0].(*mcp.TextContent).Text
+			if err := json.Unmarshal([]byte(txt), &env); err != nil || env.Error == nil {
+				// SDK-level schema validation (for example an unknown field) is not an envelope.
+				return 2, txt
+			}
+			return harness.ExitCode(env.Error), txt
+		}
+		b, _ := json.Marshal(res.StructuredContent)
+		return 0, string(b)
+	}
+
+	legs := []any{
+		map[string]any{"label": "Start", "target": map[string]any{"room_id": "r1"}},
+		map[string]any{"label": "End", "target": map[string]any{"room_id": "r2", "room_name": "Hall"}},
+	}
+	budget := map[string]any{"max_steps": 10, "max_commands": 5}
+
+	var objID, sessID = map[string]string{}, map[string]string{}
+	both := func(name, op string, mk func(who string) map[string]any) {
+		t.Helper()
+		cc, co := runCLI(op, mk("cli"))
+		mc, mo := callMCP(op, mk("mcp"))
+		if cc != mc {
+			t.Fatalf("%s: exit/class mismatch cli=%d (%s) mcp=%d (%s)", name, cc, co, mc, mo)
+		}
+		if cc != 0 {
+			return
+		}
+		var cs, ms harness.ObjectiveSnapshot
+		if err := json.Unmarshal([]byte(co), &cs); err == nil && cs.ObjectiveID != "" {
+			objID["cli"] = cs.ObjectiveID
+		}
+		if err := json.Unmarshal([]byte(mo), &ms); err == nil && ms.ObjectiveID != "" {
+			objID["mcp"] = ms.ObjectiveID
+		}
+		if a, b := normalizeObjectiveJSON(t, co), normalizeObjectiveJSON(t, mo); a != b {
+			t.Fatalf("%s: result mismatch\ncli=%s\nmcp=%s", name, a, b)
+		}
+	}
+
+	both("session.start", "session.start", func(string) map[string]any {
+		return map[string]any{"request_id": "p-s", "character_id": "scout"}
+	})
+	// Learn each side's session id.
+	for who, run := range map[string]func(string, map[string]any) (int, string){"cli": runCLI, "mcp": callMCP} {
+		_, out := run("session.list", map[string]any{})
+		var list struct {
+			Sessions []harness.SessionSnapshot `json:"sessions"`
+		}
+		if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Sessions) != 1 {
+			t.Fatalf("%s session.list %q: %v", who, out, err)
+		}
+		sessID[who] = list.Sessions[0].SessionID
+	}
+	startBody := func(who string) map[string]any {
+		return map[string]any{"session_id": sessID[who], "request_id": "p-o", "expected_session_revision": 1, "legs": legs, "budget": budget}
+	}
+	both("objective.start", "objective.start", startBody)
+	both("objective.start retry", "objective.start", startBody)
+	both("objective.start changed payload", "objective.start", func(who string) map[string]any {
+		b := startBody(who)
+		b["budget"] = map[string]any{"max_steps": 11, "max_commands": 5}
+		return b
+	})
+	ctl := func(rid string, rev int) func(string) map[string]any {
+		return func(who string) map[string]any {
+			return map[string]any{"objective_id": objID[who], "request_id": rid, "expected_revision": rev}
+		}
+	}
+	both("attach", "objective.attach", func(who string) map[string]any { return map[string]any{"objective_id": objID[who]} })
+	both("pause", "objective.pause", ctl("p-p", 1))
+	both("pause retry", "objective.pause", ctl("p-p", 1))
+	both("resume stale", "objective.resume", ctl("p-r0", 1))
+	both("resume", "objective.resume", ctl("p-r", 2))
+	both("finish early", "objective.finish", ctl("p-f", 3))
+	both("stop", "objective.stop", ctl("p-x", 4))
+	both("stop again", "objective.stop", ctl("p-x2", 5))
+
+	// Unknown fields are invalid on the CLI. MCP schema validation rejects them too.
+	cc, _ := runCLI("objective.attach", map[string]any{"objective_id": objID["cli"], "extra": 1})
+	mc, _ := callMCP("objective.attach", map[string]any{"objective_id": objID["mcp"], "extra": 1})
+	if cc != 2 || mc != 2 {
+		t.Fatalf("unknown field: cli=%d mcp=%d, want 2/2", cc, mc)
 	}
 }

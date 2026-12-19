@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	dbSchemaVersion  = 5
+	dbSchemaVersion  = 6
 	sqliteBusyCode   = 5
 	sqliteLockedCode = 6
 	busyRetryBudget  = 5 * time.Second
@@ -266,6 +266,9 @@ func (s *Store) init(ctx context.Context) error {
 			return err
 		}
 		if err := migrateShopSchema(ctx, conn, userVersion); err != nil {
+			return err
+		}
+		if err := migrateObjectiveSchema(ctx, conn); err != nil {
 			return err
 		}
 		if _, err := conn.ExecContext(
@@ -981,6 +984,11 @@ func buildSessionSnapshot(ctx context.Context, conn *sql.Conn, rec sessionRecord
 			snap.Run = run
 		}
 	}
+	objID, err := latestObjectiveIDForSession(ctx, conn, rec.SessionID)
+	if err != nil {
+		return SessionSnapshot{}, err
+	}
+	snap.ObjectiveID = objID
 	return snap, nil
 }
 

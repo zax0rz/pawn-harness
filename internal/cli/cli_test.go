@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -467,5 +468,88 @@ func TestCLISessionShopContractRejectsExtraFieldsAndIntervene(t *testing.T) {
 	code, out2, _ := runCLI(t, svc, []string{"session.shop", "--json"}, `{"session_id":"`+started.SessionID+`","request_id":"csh-1","expected_revision":1}`)
 	if code != 0 || out2 != shopOut {
 		t.Fatalf("idempotent retry mismatch: code=%d out2=%s want=%s", code, out2, shopOut)
+	}
+}
+
+const objLegs = `[{"label":"Start","target":{"room_id":"r1"}},{"label":"End","target":{"room_id":"r2","room_name":"Hall"}}]`
+
+func TestCLIObjectiveOperationsAndExitCodes(t *testing.T) {
+	svc := harness.NewService(filepath.Join(t.TempDir(), "cli-obj.db"))
+	defer func() { _ = svc.Close() }()
+
+	code, out, _ := runCLI(t, svc, []string{"capabilities", "--json"}, `{}`)
+	if code != 0 || !strings.Contains(out, `"objectives":`) && !strings.Contains(out, `"objective.start"`) {
+		t.Fatalf("capabilities missing objective operations: code=%d out=%s", code, out)
+	}
+
+	code, out, _ = runCLI(t, svc, []string{"session.start", "--json"}, `{"request_id":"co-s","character_id":"scout"}`)
+	if code != 0 {
+		t.Fatalf("session.start code=%d out=%s", code, out)
+	}
+	var sess harness.SessionSnapshot
+	if err := json.Unmarshal([]byte(out), &sess); err != nil {
+		t.Fatal(err)
+	}
+
+	startBody := `{"session_id":"` + sess.SessionID + `","request_id":"co-1","expected_session_revision":1,"legs":` + objLegs + `,"budget":{"max_steps":10,"max_commands":5}}`
+	code, out, _ = runCLI(t, svc, []string{"objective.start", "--json"}, startBody)
+	if code != 0 {
+		t.Fatalf("objective.start code=%d out=%s", code, out)
+	}
+	var snap harness.ObjectiveSnapshot
+	if err := json.Unmarshal([]byte(out), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.Status != harness.ObjectiveStatusActive || snap.Revision != 1 || snap.SessionStatus != harness.SessionStatusActive || len(snap.Legs) != 2 {
+		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+
+	// Exact retry returns the original result.
+	code, out2, _ := runCLI(t, svc, []string{"objective.start", "--json"}, startBody)
+	if code != 0 || out2 != out {
+		t.Fatalf("retry code=%d differs:\n%s\n%s", code, out, out2)
+	}
+	// Changed payload under the same request_id conflicts.
+	changed := strings.Replace(startBody, `"max_steps":10`, `"max_steps":11`, 1)
+	if code, out, _ = runCLI(t, svc, []string{"objective.start", "--json"}, changed); code != 4 {
+		t.Fatalf("changed payload code=%d out=%s", code, out)
+	}
+	// Unknown field is invalid.
+	unk := strings.Replace(startBody, `"request_id":"co-1"`, `"request_id":"co-2","bogus":1`, 1)
+	if code, out, _ = runCLI(t, svc, []string{"objective.start", "--json"}, unk); code != 2 {
+		t.Fatalf("unknown field code=%d out=%s", code, out)
+	}
+
+	ctl := func(op, reqID string, rev int) (int, string) {
+		c, o, _ := runCLI(t, svc, []string{op, "--json"}, fmt.Sprintf(`{"objective_id":%q,"request_id":%q,"expected_revision":%d}`, snap.ObjectiveID, reqID, rev))
+		return c, o
+	}
+	code, out = ctl("objective.pause", "co-p", 1)
+	if code != 0 || !strings.Contains(out, `"status":"paused"`) {
+		t.Fatalf("pause code=%d out=%s", code, out)
+	}
+	// Stale revision conflicts.
+	if code, out = ctl("objective.resume", "co-r-stale", 1); code != 4 {
+		t.Fatalf("stale resume code=%d out=%s", code, out)
+	}
+	code, out = ctl("objective.resume", "co-r", 2)
+	if code != 0 || !strings.Contains(out, `"status":"active"`) {
+		t.Fatalf("resume code=%d out=%s", code, out)
+	}
+	// Finish before any evidence is rejected but not an error; objective stays open.
+	code, out = ctl("objective.finish", "co-f", 3)
+	if code != 0 || !strings.Contains(out, `"status":"active"`) || !strings.Contains(out, `"rejected":1`) {
+		t.Fatalf("finish code=%d out=%s", code, out)
+	}
+	code, out, _ = runCLI(t, svc, []string{"objective.attach", "--json"}, `{"objective_id":"`+snap.ObjectiveID+`"}`)
+	if code != 0 || !strings.Contains(out, `"revision":4`) {
+		t.Fatalf("attach code=%d out=%s", code, out)
+	}
+	if code, out, _ = runCLI(t, svc, []string{"objective.attach", "--json"}, `{"objective_id":"`+snap.ObjectiveID+`","x":1}`); code != 2 {
+		t.Fatalf("attach unknown field code=%d out=%s", code, out)
+	}
+	code, out = ctl("objective.stop", "co-x", 4)
+	if code != 0 || !strings.Contains(out, `"status":"stopped"`) || !strings.Contains(out, `"session_status":"idle"`) {
+		t.Fatalf("stop code=%d out=%s", code, out)
 	}
 }

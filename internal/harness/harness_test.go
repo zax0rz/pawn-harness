@@ -63,6 +63,8 @@ func TestCapabilitiesDiscoveryAndNoFalseClaims(t *testing.T) {
 		"capabilities", "assign", "observe", "intervene", "review", "events",
 		"session.start", "session.list", "session.attach", "session.events",
 		"session.pause", "session.resume", "session.stop", "session.shop",
+		"objective.start", "objective.attach", "objective.pause",
+		"objective.resume", "objective.stop", "objective.finish",
 	}
 	if !reflect.DeepEqual(caps.Operations, wantOps) {
 		t.Fatalf("operations = %v, want %v", caps.Operations, wantOps)

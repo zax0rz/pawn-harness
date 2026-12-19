@@ -1111,7 +1111,7 @@ func TestShopWorkerDoesNotHoldSQLiteLockDuringNetworkIO(t *testing.T) {
 		t.Fatalf("SQLite write waited too long (%v) during worker network I/O", time.Since(start))
 	}
 
-	// Verify DB schema_meta version is 5.
+	// Verify DB schema_meta version is current (6 adds objectives).
 	st, err := clientSvc.ensureStore(ctx)
 	if err != nil {
 		close(releaseNetworkIO)
@@ -1121,9 +1121,9 @@ func TestShopWorkerDoesNotHoldSQLiteLockDuringNetworkIO(t *testing.T) {
 	_ = st.withReadTx(ctx, func(conn *sql.Conn) error {
 		return conn.QueryRowContext(ctx, `SELECT value FROM schema_meta WHERE key = 'schema_version'`).Scan(&ver)
 	})
-	if ver != "5" {
+	if ver != "6" {
 		close(releaseNetworkIO)
-		t.Fatalf("schema_version = %q, want 5", ver)
+		t.Fatalf("schema_version = %q, want 6", ver)
 	}
 
 	close(releaseNetworkIO)

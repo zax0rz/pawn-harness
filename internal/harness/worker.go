@@ -17,7 +17,22 @@ type WorkerOptions struct {
 	MinPollInterval time.Duration
 	MaxPollInterval time.Duration
 	ShopAdapter     DarkPawnsAdapter
+	// Objectives opts in to driving ordered objectives. Nil leaves the worker unchanged.
+	Objectives *ObjectiveWorkerConfig
 }
+
+// ObjectiveWorkerConfig wires a navigation adapter and policy into the worker.
+type ObjectiveWorkerConfig struct {
+	Adapter NavAdapter
+	Policy  NavPolicy
+	// ViewMode is ViewModeCurrentLeg (default) or ViewModeItinerary.
+	ViewMode string
+	// MaxStepsPerDrain, when positive, caps objective steps for the lifetime of the worker process.
+	MaxStepsPerDrain int
+}
+
+// objectiveWorkerMaxStale ends a drain pass after this many consecutive stale steps.
+const objectiveWorkerMaxStale = 3
 
 // WorkerDrainStats summarizes work completed during one drain pass.
 type WorkerDrainStats struct {
@@ -27,11 +42,13 @@ type WorkerDrainStats struct {
 	ShopBlocked    int
 	ShopUnknown    int
 	ShopSuppressed int
+	ObjectiveSteps int
 }
 
 func (st WorkerDrainStats) anyWork() bool {
 	return st.Consumed > 0 || st.Suppressed > 0 ||
-		st.ShopSucceeded > 0 || st.ShopBlocked > 0 || st.ShopUnknown > 0 || st.ShopSuppressed > 0
+		st.ShopSucceeded > 0 || st.ShopBlocked > 0 || st.ShopUnknown > 0 || st.ShopSuppressed > 0 ||
+		st.ObjectiveSteps > 0
 }
 
 type workerStepOutcome int
@@ -121,8 +138,21 @@ func (s *Service) RunWorker(ctx context.Context, opts WorkerOptions) error {
 	if adapter == nil {
 		adapter = s.getDarkPawnsAdapter()
 	}
+	var obj *objectiveDrainer
+	if opts.Objectives != nil {
+		obj = &objectiveDrainer{cfg: *opts.Objectives}
+	}
+	drain := func() (WorkerDrainStats, error) {
+		stats, err := s.drainBackgroundWithAdapter(ctx, adapter)
+		if err != nil || obj == nil {
+			return stats, err
+		}
+		n, oerr := s.drainObjectives(ctx, obj)
+		stats.ObjectiveSteps = n
+		return stats, oerr
+	}
 	if opts.Once {
-		_, err := s.drainBackgroundWithAdapter(ctx, adapter)
+		_, err := drain()
 		return err
 	}
 
@@ -143,7 +173,7 @@ func (s *Service) RunWorker(ctx context.Context, opts WorkerOptions) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		stats, err := s.drainBackgroundWithAdapter(ctx, adapter)
+		stats, err := drain()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -287,4 +317,62 @@ func backgroundSuppressionReason(job *backgroundObservation, sess *sessionRecord
 		return ReasonBudgetExhausted
 	}
 	return ""
+}
+
+// objectiveDrainer carries the per-process objective step budget.
+type objectiveDrainer struct {
+	cfg  ObjectiveWorkerConfig
+	used int
+}
+
+func (d *objectiveDrainer) exhausted() bool {
+	return d.cfg.MaxStepsPerDrain > 0 && d.used >= d.cfg.MaxStepsPerDrain
+}
+
+// drainObjectives runs runnable objectives one step at a time. It stops when none
+// is runnable, after three consecutive stale outcomes, or when the process step
+// cap is reached. It returns the number of steps taken in this pass.
+func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int, error) {
+	if d.cfg.Adapter == nil || d.cfg.Policy == nil {
+		return 0, nil
+	}
+	steps, stale := 0, 0
+	for !d.exhausted() {
+		if ctx.Err() != nil {
+			return steps, SanitizeError(ctx.Err())
+		}
+		id, ok, err := s.NextRunnableObjective(ctx)
+		if err != nil {
+			return steps, err
+		}
+		if !ok {
+			return steps, nil
+		}
+		res, err := s.ObjectiveStep(ctx, id, d.cfg.Adapter, d.cfg.Policy, ObjectiveStepOptions{ViewMode: d.cfg.ViewMode})
+		if err != nil {
+			if ctx.Err() != nil {
+				return steps, SanitizeError(ctx.Err())
+			}
+			if res.Outcome != StepStale {
+				return steps, err
+			}
+			// Adapter observation failure: count as stale and retry later.
+		}
+		steps++
+		d.used++
+		if res.Outcome == StepBusy || res.Outcome == StepPaused {
+			// Another driver holds the step lease, or the objective was paused
+			// mid-step. End this pass; the poll backoff spaces the retry.
+			return steps, nil
+		}
+		if res.Outcome == StepStale {
+			stale++
+			if stale >= objectiveWorkerMaxStale {
+				return steps, nil
+			}
+			continue
+		}
+		stale = 0
+	}
+	return steps, nil
 }
