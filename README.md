@@ -1,72 +1,80 @@
 # Pawn Harness
 
-Give a small agent an objective, see where it gets stuck, and record who helped it recover.
+<img src="docs/assets/pawn.svg" alt="A chess pawn at a command prompt" width="96" height="96">
 
-This first experiment runs a synthetic shop in a local Go service. A supervisor asks a scout to buy bread. The scout cannot see its balance. The harness holds the purchase, records a blocker and waits for an observation. Supply five coins and the scout buys one loaf. Supply zero and the harness can distinguish a known shortfall from missing information.
+**Give a small model an objective. See what it did, where it got stuck, and who helped it recover.**
 
-The CLI and the Model Context Protocol (MCP) server use the same SQLite state. You can start a run in one and inspect or continue it in the other. The default demo uses a scripted policy and needs no paid API, game account, weights or GPU. You can also [connect a local model through MCP](docs/model.md) or [opt in to Gemini Decision 2](docs/gemini.md) for the same shop objective.
+Pawn Harness is a Go toolkit for supervised agents in text worlds. A supervisor sets the objective and can step in. A policy proposes an action from what it can observe. Pawn checks the action, sends it if allowed, and records what the world says happened. The CLI and MCP server share the same local SQLite state, so you can start a run with one and inspect or continue it with the other.
 
-For a disposable local game, the [Dark Pawns bridge](docs/darkpawns.md) can attempt a single purchase or follow a short operator route to buy and eat bread through a second MCP server. It uses a separate run journal.
+A model saying “I bought bread” isn't a receipt.
 
-## Run the example
+## Try it in a minute
 
-For the scripted example, install Go 1.25 or newer and jq for the example script. From the repository root, run
+You need Go 1.25 or newer, `jq`, and a POSIX shell. The default demo uses a scripted policy and a temporary database. After the Go dependencies are downloaded it runs locally, with no model, API key, game account, or GPU.
 
 ```sh
+git clone https://github.com/zax0rz/pawn-harness.git
+cd pawn-harness
 mkdir -p bin
 go build -o bin/pawn ./cmd/pawn
-go build -o bin/pawn-mcp ./cmd/pawn-mcp
 ./examples/shop.sh
 ```
 
-The example uses a disposable database, checks for a hold before any command, supplies the missing balance and prints the recorded history.
+The scout is asked to buy a loaf. Its balance is unknown, so Pawn blocks the purchase **before any command is sent**. The supervisor supplies five coins. The scout buys one loaf for two coins, leaving three. The JSON trace distinguishes the supervisor's observation, the policy's decision, the command, and the outcome. Reporting a balance of zero is a different case from not knowing the balance at all.
 
-## Drive a run
+## How it fits together
 
-Set `PAWN_DB` to a private file shared by your clients. Use a new request ID for every mutation. Repeating an identical request returns its original result.
-
-```sh
-export PAWN_DB="$PWD/shop.db"
-echo '{"request_id":"start-1","character_id":"scout","objective":"buy bread","max_decisions":3}' |
-  bin/pawn assign --json
+```text
+Supervisor (CLI or MCP)
+    | objective, budget, intervention
+    v
+Pawn Harness <--> Policy (scripted or model)
+    | checked command / observed outcome
+    v
+World (synthetic fixture or game adapter)
 ```
 
-Use the returned run ID and revision when continuing. A stale revision protects against a second supervisor acting on an outdated observation.
+The harness gives the policy the observations and choices for that task. The policy proposes; the harness decides what to allow. The run record distinguishes proposed actions, dispatched commands, observed outcomes, and help from the supervisor. Session and worker features can continue eligible tasks without a client attached. The experimental Dark Pawns bridge uses a separate run journal; a local database commit does not guarantee a game command ran exactly once.
 
-| Operation | Input |
+## Pick your next step
+
+| I want to… | Start here |
 | --- | --- |
-| `capabilities` | Empty object |
-| `assign` | Request ID, character ID, objective and optional decision budget |
-| `observe` | Run ID |
-| `intervene` | Run ID, request ID, expected revision and observed gold |
-| `events` | Run ID and an exclusive sequence cursor called `after` |
-| `review` | Run ID |
+| Drive a run by hand or connect an MCP client | [Local protocol and examples](docs/protocol.md), [MCP quick config](#connect-an-mcp-client) |
+| Use a local model instead of the script | [Local-model guide](docs/model.md) |
+| Pause, resume, or reattach across processes | [Durable sessions](docs/sessions.md), [background worker](docs/worker.md) |
+| Try a bread errand in a private Dark Pawns instance | [Dark Pawns bridge](docs/darkpawns.md), [local game worker](docs/worker-mcp.md) |
+| Understand how to compare policies fairly | [Design and research contract](docs/design.md) |
 
-## Connect an MCP client
+### Connect an MCP client
 
-Launch `bin/pawn-mcp` over stdio with the same absolute database path. For clients using an `mcpServers` configuration, replace the paths in this example.
+Build `go build -o bin/pawn-mcp ./cmd/pawn-mcp`. For a client that uses an `mcpServers` configuration:
 
 ```json
 {
   "mcpServers": {
     "pawn": {
-      "command": "/absolute/path/to/bin/pawn-mcp",
-      "env": {"PAWN_DB": "/absolute/path/to/shop.db"}
+      "command": "/absolute/path/to/pawn-harness/bin/pawn-mcp",
+      "env": {
+        "PAWN_DB": "/absolute/path/to/private/shop.db"
+      }
     }
   }
 }
 ```
 
-This is a single-user local prototype. Give access only to trusted clients. An events read returns stored history. Host-triggered wake-ups, live games, parties and training are future work.
+Use the same absolute `PAWN_DB` value in the CLI to inspect those runs. The MCP server runs over stdio. Use a trusted client and keep the database private; this is a single-user local prototype, not a hosted service.
 
-## Validate changes
+## Project status
 
-```sh
-go build ./...
-go vet ./...
-go test -race ./...
-```
+- **Try today:** The synthetic shop, shared CLI/MCP state, durable sessions, bounded worker jobs, and optional model policies.
+- **Experimental:** [Dark Pawns](https://darkpawns.org/) is the first game adapter. The current examples cover a guarded purchase and a bounded bakery search on a disposable private instance. They're useful for studying decisions and recovery, not proof that a model can play the whole game. Some experiments use a prior journal as read-only memory. Remote-provider experiments are optional; the quickstart never calls one.
+- **In development:** Persistent multi-step objectives and recovery from wrong turns. A sightseeing round trip is the next milestone. Human-led companions and model training are research directions, not shipping features.
 
-The integration test starts an actual stdio server, connects with the official Go MCP SDK and alternates transports during one run. See the [local contract](docs/protocol.md) for cursor and retry examples and the [design and research roadmap](docs/design.md) for how to separate policy decisions from human assistance.
+Pawn is separate from Dark Pawns. The fixture and shared harness don't require the game.
 
-[MIT license](LICENSE)
+## Contributing
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md). A small, repeatable example of a wrong choice, a correctly withheld action, or a supervisor intervention is often more useful than a polished success story.
+
+[MIT License](LICENSE).
