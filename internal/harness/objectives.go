@@ -142,6 +142,7 @@ type ObjectiveBudgetRequest struct {
 
 // ObjectiveStartRequest creates an ordered objective on an idle session.
 type ObjectiveStartRequest struct {
+	RecallFrom              string                 `json:"recall_from,omitempty" jsonschema:"Completed objective supplying spatial memory for this character"`
 	SessionID               string                 `json:"session_id" jsonschema:"Session identifier"`
 	RequestID               string                 `json:"request_id" jsonschema:"Idempotency key"`
 	ExpectedSessionRevision *int                   `json:"expected_session_revision" jsonschema:"Expected current session revision"`
@@ -499,12 +500,13 @@ func (s *Service) ObjectiveStart(ctx context.Context, req ObjectiveStartRequest)
 	}
 	const op = "objective.start"
 	reqHash := hashCanonical(struct {
-		Operation string             `json:"operation"`
-		SessionID string             `json:"session_id"`
-		Expected  int                `json:"expected_session_revision"`
-		Legs      []ObjectiveLegSpec `json:"legs"`
-		Budget    ObjectiveBudget    `json:"budget"`
-	}{op, sessionID, expected, req.Legs, budget})
+		Operation  string             `json:"operation"`
+		SessionID  string             `json:"session_id"`
+		Expected   int                `json:"expected_session_revision"`
+		Legs       []ObjectiveLegSpec `json:"legs"`
+		Budget     ObjectiveBudget    `json:"budget"`
+		RecallFrom string             `json:"recall_from,omitempty"`
+	}{op, sessionID, expected, req.Legs, budget, req.RecallFrom})
 
 	var result ObjectiveSnapshot
 	err = store.withWriteTx(ctx, func(conn *sql.Conn) error {
@@ -565,6 +567,17 @@ func (s *Service) ObjectiveStart(ctx context.Context, req ObjectiveStartRequest)
 				History: []NavMove{},
 			},
 		}
+		if req.RecallFrom != "" {
+			source, err := getObjective(ctx, conn, req.RecallFrom)
+			if err != nil {
+				return err
+			}
+			if source == nil || source.CharacterID != sess.CharacterID || source.Status != ObjectiveStatusCompleted || source.State.Map == nil || len(source.State.Map.Rooms) == 0 {
+				return InvalidError("completed map unavailable for character")
+			}
+			// getObjective decoded a private copy. Logout breaks motion continuity.
+			row.State.Map = &travelMap{Rooms: source.State.Map.Rooms}
+		}
 		if err := insertObjective(ctx, conn, row, now); err != nil {
 			return err
 		}
@@ -580,7 +593,7 @@ func (s *Service) ObjectiveStart(ctx context.Context, req ObjectiveStartRequest)
 			Type: EventObjectiveStarted, Actor: ActorSupervisor, Summary: "objective started",
 			Data: map[string]any{
 				"origin": OriginSupervisor, "objective_id": objID, "legs": labels,
-				"max_steps": budget.MaxSteps, "max_commands": budget.MaxCommands,
+				"max_steps": budget.MaxSteps, "max_commands": budget.MaxCommands, "recalled": req.RecallFrom != "",
 			},
 		}}, now); err != nil {
 			return err

@@ -6,7 +6,7 @@ import (
 )
 
 // MementoView is the policy's local map. Only names and directions observed
-// during this objective leave the graph. No target or world data is consulted.
+// from this character’s selected objectives leave the graph. No target or world data is consulted.
 type MementoView struct {
 	Minor   int          `json:"minor,omitempty"`
 	Route   []RouteStep  `json:"return_route,omitempty"`
