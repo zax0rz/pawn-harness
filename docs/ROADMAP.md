@@ -137,6 +137,10 @@ Add **Decisions** alongside gameplay and a **Memory** view. Reuse the live reade
 
 Start with recent actions and verified progress. Then remember character-specific facts with sources, age and corrections. An optional offline dream turns a finished adventure into a short review of supported memories, possible lessons and unresolved questions. Let the player inspect the evidence and reject a bad lesson. Prove a later assignment can recall an approved fact, discard an outdated one and keep another character's memory private. Measure these separately from changing model weights.
 
+### Optional game reference
+
+Expose [player-visible help](SPEC.md#10-optional-game-reference-lookup) through each game adapter. Compare a new character with and without a manual on the same unfamiliar task. Record lookups separately from learned facts.
+
 ### 4a. Decay and selective forgetting · 20 December 2026
 
 Give each memory two separate lifetimes. How long can Pippin rely on it? How long is it worth bringing to mind? A bakery location can survive months away while its price needs checking on the next visit. Keep irrelevant facts out of the prompt. Bring them back when a new task makes them useful.
