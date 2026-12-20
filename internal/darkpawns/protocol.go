@@ -89,12 +89,25 @@ type inventorySlot struct {
 	Valid      bool
 }
 
+// PhysicalState holds verified, fresh character vitals from GMCP Char.Vitals
+// and an optional canonical position from GMCP Char.Progression.
+type PhysicalState struct {
+	HP       int    `json:"hp"`
+	MaxHP    int    `json:"maxhp"`
+	MP       int    `json:"mp"`
+	MaxMP    int    `json:"maxmp"`
+	MV       int    `json:"mv"`
+	MaxMV    int    `json:"maxmv"`
+	Position string `json:"position,omitempty"`
+}
+
 type gameState struct {
 	Connected   bool
 	GMCPEnabled bool
 	Status      statusSlot
 	Room        roomSlot
 	Inventory   inventorySlot
+	Physical    *PhysicalState
 }
 
 type toolPayload struct {
@@ -166,6 +179,7 @@ func parseToolPayload(res *mcp.CallToolResult) (toolPayload, error) {
 	if err != nil {
 		return toolPayload{}, err
 	}
+	physical := parsePhysicalState(stateObj)
 
 	return toolPayload{
 		SessionID:      sessionID,
@@ -178,6 +192,7 @@ func parseToolPayload(res *mcp.CallToolResult) (toolPayload, error) {
 			Status:      status,
 			Room:        room,
 			Inventory:   inv,
+			Physical:    physical,
 		},
 	}, nil
 }
@@ -359,6 +374,130 @@ func parseInventorySlot(state map[string]any) (inventorySlot, error) {
 	return out, nil
 }
 
+// parsePhysicalState parses optional GMCP state.vitals and state.progression
+// tracked slots. Missing, unknown, stale, or malformed optional slots are
+// omitted safely without failing payload parsing. Vitals are only populated
+// when known, fresh, and all six integer fields are explicitly present.
+func parsePhysicalState(state map[string]any) *PhysicalState {
+	slot, known, fresh, _, present, err := parseSlotHeader(state, "vitals")
+	if err != nil || !present || !known || !fresh {
+		return nil
+	}
+	valRaw, exists := slot["value"]
+	if !exists || valRaw == nil {
+		return nil
+	}
+	val, ok := valRaw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	hp, ok := parseRequiredInt(val, "hp")
+	if !ok {
+		return nil
+	}
+	maxHP, ok := parseRequiredNonNegInt(val, "maxhp")
+	if !ok {
+		return nil
+	}
+	mp, ok := parseRequiredInt(val, "mp")
+	if !ok {
+		return nil
+	}
+	maxMP, ok := parseRequiredNonNegInt(val, "maxmp")
+	if !ok {
+		return nil
+	}
+	mv, ok := parseRequiredInt(val, "mv")
+	if !ok {
+		return nil
+	}
+	maxMV, ok := parseRequiredNonNegInt(val, "maxmv")
+	if !ok {
+		return nil
+	}
+	return &PhysicalState{
+		HP:       hp,
+		MaxHP:    maxHP,
+		MP:       mp,
+		MaxMP:    maxMP,
+		MV:       mv,
+		MaxMV:    maxMV,
+		Position: parseProgressionPosition(state),
+	}
+}
+
+func parseProgressionPosition(state map[string]any) string {
+	slot, known, fresh, _, present, err := parseSlotHeader(state, "progression")
+	if err != nil || !present || !known || !fresh {
+		return ""
+	}
+	valRaw, exists := slot["value"]
+	if !exists || valRaw == nil {
+		return ""
+	}
+	val, ok := valRaw.(map[string]any)
+	if !ok {
+		return ""
+	}
+	posRaw, exists := val["position"]
+	if !exists || posRaw == nil {
+		return ""
+	}
+	posStr, ok := posRaw.(string)
+	if !ok {
+		return ""
+	}
+	pos, ok := canonicalPosition(posStr)
+	if !ok {
+		return ""
+	}
+	return pos
+}
+
+func canonicalPosition(raw string) (string, bool) {
+	if hasControlChars(raw) {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "dead":
+		return "dead", true
+	case "mortally wounded", "mortally_wounded":
+		return "mortally wounded", true
+	case "incapacitated":
+		return "incapacitated", true
+	case "stunned":
+		return "stunned", true
+	case "sleeping":
+		return "sleeping", true
+	case "resting":
+		return "resting", true
+	case "sitting":
+		return "sitting", true
+	case "fighting":
+		return "fighting", true
+	case "standing":
+		return "standing", true
+	default:
+		return "", false
+	}
+}
+
+func parseRequiredInt(m map[string]any, key string) (int, bool) {
+	v, exists := m[key]
+	if !exists || v == nil {
+		return 0, false
+	}
+	return parseInt(v)
+}
+
+func parseRequiredNonNegInt(m map[string]any, key string) (int, bool) {
+	v, exists := m[key]
+	if !exists || v == nil {
+		return 0, false
+	}
+	return parseNonNegInt(v)
+}
+
 func asMap(m map[string]any, key string) (map[string]any, bool) {
 	v, ok := m[key]
 	if !ok || v == nil {
@@ -426,12 +565,62 @@ func parseUint64(v any) (uint64, bool) {
 	}
 }
 
+func parseInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case json.Number:
+		s := n.String()
+		if !isSignedDecimal(s) {
+			return 0, false
+		}
+		parsed, err := strconv.ParseInt(s, 10, strconv.IntSize)
+		return int(parsed), err == nil
+	case int:
+		return n, true
+	case int64:
+		if n < math.MinInt || n > math.MaxInt {
+			return 0, false
+		}
+		return int(n), true
+	case int32:
+		return int(n), true
+	case uint64:
+		if n > uint64(math.MaxInt) {
+			return 0, false
+		}
+		return int(n), true
+	case uint:
+		if uint64(n) > uint64(math.MaxInt) {
+			return 0, false
+		}
+		return int(n), true
+	case uint32:
+		if uint64(n) > uint64(math.MaxInt) {
+			return 0, false
+		}
+		return int(n), true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n || n < -(1<<53) || n > (1<<53) {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
 func parseNonNegInt(v any) (int, bool) {
 	u, ok := parseUint64(v)
 	if !ok || u > uint64(math.MaxInt) {
 		return 0, false
 	}
 	return int(u), true
+}
+
+func isSignedDecimal(s string) bool {
+	if strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
+	return isUnsignedDecimal(s)
 }
 
 func isUnsignedDecimal(s string) bool {

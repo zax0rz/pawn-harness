@@ -5,14 +5,29 @@ import (
 	"slices"
 )
 
+// NavVitals is optional. Missing readings are never inferred as zero.
+type NavVitals struct {
+	HP       int    `json:"hp"`
+	MaxHP    int    `json:"maxhp"`
+	MP       int    `json:"mp"`
+	MaxMP    int    `json:"maxmp"`
+	MV       int    `json:"mv"`
+	MaxMV    int    `json:"maxmv"`
+	Position string `json:"position,omitempty"`
+}
+
 // NavObservation is one player-visible observation of the character's location.
 // Seq must strictly increase for each fresh observation; a repeated or lower Seq
 // is treated as stale and never establishes arrival.
 type NavObservation struct {
-	Seq      uint64    `json:"seq"`
-	RoomID   string    `json:"room_id"`
-	RoomName string    `json:"room_name"`
-	Exits    []NavExit `json:"exits"`
+	Vitals      *NavVitals `json:"vitals,omitempty"`
+	LastFailure string     `json:"last_failure,omitempty"`
+	// TransientFailure marks a refused move that says nothing about the exit.
+	TransientFailure bool      `json:"transient_failure,omitempty"`
+	Seq              uint64    `json:"seq"`
+	RoomID           string    `json:"room_id"`
+	RoomName         string    `json:"room_name"`
+	Exits            []NavExit `json:"exits"`
 }
 
 // NavExit is one visible exit. Name is the visible neighbour name, or "" when the
@@ -51,17 +66,24 @@ type NavMove struct {
 }
 
 // NavPolicyObservation is the part of an observation a policy may see: the
-// visible room name and exits. Room identifiers and observation sequence numbers
+// visible room name, exits, vitals and categorized movement feedback. Room identifiers and observation sequence numbers
 // are trusted verification data and never reach a policy, its history, or any
 // prompt rendered from the view.
 type NavPolicyObservation struct {
-	RoomName string    `json:"room_name"`
-	Exits    []NavExit `json:"exits"`
+	Vitals      *NavVitals `json:"vitals,omitempty"`
+	LastFailure string     `json:"last_failure,omitempty"`
+	RoomName    string     `json:"room_name"`
+	Exits       []NavExit  `json:"exits"`
 }
 
 // PolicyObservation strips verification-only fields from o.
 func PolicyObservation(o NavObservation) NavPolicyObservation {
-	return NavPolicyObservation{RoomName: o.RoomName, Exits: slices.Clone(o.Exits)}
+	var v *NavVitals
+	if o.Vitals != nil {
+		copy := *o.Vitals
+		v = &copy
+	}
+	return NavPolicyObservation{Vitals: v, LastFailure: o.LastFailure, RoomName: o.RoomName, Exits: slices.Clone(o.Exits)}
 }
 
 // NavPolicyView is everything the supervisor supplies to the policy for one decision.

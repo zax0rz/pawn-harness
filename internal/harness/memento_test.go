@@ -106,3 +106,23 @@ func TestMementoRestartAndOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestExhaustionDoesNotEraseRoad(t *testing.T) {
+	var m travelMap
+	a := NavObservation{RoomID: "a", RoomName: "A", Exits: []NavExit{{Direction: "east", Name: "B"}}}
+	b := NavObservation{RoomID: "b", RoomName: "B", Exits: []NavExit{{Direction: "west", Name: "A"}}}
+	east := &ObjectiveIntent{Status: IntentSent, Command: "move east", FromRoomID: "a"}
+	m.observe(a, nil)
+	m.observe(b, east)
+	m.observe(a, &ObjectiveIntent{Status: IntentSent, Command: "move west", FromRoomID: "b"})
+	a.TransientFailure = true
+	m.observe(a, east)
+	if route := m.route("a", "B"); len(route) != 1 || route[0].Tentative {
+		t.Fatalf("lost road %+v", route)
+	}
+	a.TransientFailure = false
+	m.observe(a, east)
+	if len(m.route("a", "B")) != 0 {
+		t.Fatal("real obstacle ignored")
+	}
+}

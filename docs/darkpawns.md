@@ -148,3 +148,29 @@ inventory again at delivery and confirms the wait. Visiting a fountain or
 drinking directly cannot establish that the player carries water.
 The helper only selects instructions. The caller owns action availability,
 command limits, receipts and termination. This adds no CLI command.
+
+### Physical state and movement refusals
+
+The navigation policy can read `observation.vitals` from the same accepted
+observation as the exits. The six fields are `hp`, `maxhp`, `mp`, `maxmp`,
+`mv` and `maxmv`. The entire group is optional. A genuine zero survives.
+Unknown, incomplete or stale vitals disappear. The optional `position`
+comes from fresh progression data. The adapter never estimates these
+numbers from raw text.
+
+`observation.last_failure` on the next fresh observation can be
+`exhausted`, `posture`, `combat`, `blocked`, `boat_required`, `closed`
+or `no_exit`. This is a best-effort classification of the movement reply
+using the same vocabulary as exploration and shopping. Async lines can
+confuse text matching. The stored movement outcome still comes from the
+room observation. Exhaustion, posture and combat refusals do not invalidate
+a learned road. No refusal grants arrival credit.
+
+For a custom errand driver, call `LazyNavAdapter.Prompt()` after observing
+and offer its nonempty `PostureAction()` alongside normal choices. Standing
+allows rest. Sitting or resting allows stand. Reserve a decision and charge
+a separate action budget before calling `ChangePosture(ctx, prompt, action)`
+once. Reobserve before deciding again and check the new position. A
+successful send alone proves nothing about recovery. The adapter counts
+these sends under `postures`. The stock navigation worker remains
+movement-only. It does not automatically rest, wait or stand.

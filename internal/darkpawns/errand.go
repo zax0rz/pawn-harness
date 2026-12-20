@@ -420,40 +420,49 @@ func splitCleanLines(text string) []string {
 	return strings.Split(clean, "\n")
 }
 
-func isMovementRefusal(text string) bool {
+func isMovementRefusal(text string) bool { return movementFailure(text) != "" }
+
+func movementFailure(text string) string {
 	for _, rawLine := range splitCleanLines(text) {
 		line := strings.ToLower(strings.Join(strings.Fields(rawLine), " "))
 		if line == "" {
 			continue
 		}
-		if strings.Contains(line, "cannot go that way") ||
+		switch {
+		case strings.Contains(line, "cannot go that way") ||
 			strings.Contains(line, "can't go that way") ||
 			strings.Contains(line, "cannot go in there") ||
 			strings.Contains(line, "can't go in there") ||
 			strings.Contains(line, "cannot go there") ||
-			strings.Contains(line, "can't go there") ||
-			strings.HasSuffix(line, "seems to be closed.") ||
+			strings.Contains(line, "can't go there"):
+			return "no_exit"
+		case strings.HasSuffix(line, "seems to be closed.") ||
 			strings.HasSuffix(line, "seems to be locked.") ||
 			line == "the door is closed." ||
 			line == "the gate is closed." ||
 			line == "it is closed." ||
 			line == "that direction is closed." ||
-			line == "it is locked." ||
-			strings.Contains(line, "you are too exhausted") ||
-			strings.Contains(line, "you are exhausted") ||
-			strings.Contains(line, "need a boat to go there") ||
-			strings.Contains(line, "fighting for your life") ||
-			strings.Contains(line, "while fighting") ||
-			strings.Contains(line, "too relaxed to do that") ||
+			line == "it is locked.":
+			return "closed"
+		case strings.Contains(line, "you are too exhausted") ||
+			strings.Contains(line, "you are exhausted"):
+			return "exhausted"
+		case strings.Contains(line, "need a boat to go there"):
+			return "boat_required"
+		case strings.Contains(line, "fighting for your life") ||
+			strings.Contains(line, "while fighting"):
+			return "combat"
+		case strings.Contains(line, "too relaxed to do that") ||
 			strings.Contains(line, "get on your feet") ||
-			strings.Contains(line, "in your dreams, or what?") ||
-			strings.Contains(line, "blocks your way") ||
+			strings.Contains(line, "in your dreams, or what?"):
+			return "posture"
+		case strings.Contains(line, "blocks your way") ||
 			strings.Contains(line, "bars your way") ||
-			strings.Contains(line, "prevents you from going") {
-			return true
+			strings.Contains(line, "prevents you from going"):
+			return "blocked"
 		}
 	}
-	return false
+	return ""
 }
 
 func hasEatBreadReceipt(eatText string) bool {
