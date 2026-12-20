@@ -190,6 +190,7 @@ type CapabilitiesResult struct {
 	ModelPolicy         ModelCapabilities      `json:"model_policy"`
 	Sessions            SessionCapabilities    `json:"sessions"`
 	Background          BackgroundCapabilities `json:"background"`
+	Objectives          ObjectiveCapabilities  `json:"objectives"`
 	Operations          []string               `json:"operations"`
 	SupportedObjectives []string               `json:"supported_objectives"`
 	Limits              Limits                 `json:"limits"`
@@ -340,6 +341,7 @@ type SessionSnapshot struct {
 	Cursor      int64     `json:"cursor"`
 	RunID       string    `json:"run_id,omitempty"`
 	Run         *RunState `json:"run,omitempty"`
+	ObjectiveID string    `json:"objective_id,omitempty"`
 }
 
 // SessionListResult returns a paginated list of persisted session snapshots (including stopped).

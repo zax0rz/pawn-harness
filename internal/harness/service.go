@@ -79,6 +79,36 @@ func (s *Service) ensureStore(ctx context.Context) (*Store, error) {
 	return s.store, nil
 }
 
+// ObjectiveCapabilities is the additive objectives.v1 capability block.
+type ObjectiveCapabilities struct {
+	Version     string   `json:"version"`
+	Operations  []string `json:"operations"`
+	MaxLegs     int      `json:"max_legs"`
+	MaxSteps    int      `json:"max_steps"`
+	MaxCommands int      `json:"max_commands"`
+	ViewModes   []string `json:"view_modes"`
+}
+
+// ObjectiveOperations lists the objective operations in registration order.
+func ObjectiveOperations() []string {
+	return []string{
+		"objective.start", "objective.attach", "objective.pause",
+		"objective.resume", "objective.stop", "objective.finish",
+	}
+}
+
+// NewObjectiveCapabilities builds the objectives capability block.
+func NewObjectiveCapabilities() ObjectiveCapabilities {
+	return ObjectiveCapabilities{
+		Version:     ObjectivesVersion,
+		Operations:  ObjectiveOperations(),
+		MaxLegs:     MaxObjectiveLegs,
+		MaxSteps:    MaxObjectiveSteps,
+		MaxCommands: MaxObjectiveCommands,
+		ViewModes:   []string{ViewModeCurrentLeg, ViewModeItinerary},
+	}
+}
+
 // Capabilities reports capabilities, fixture name, opt-in model policy availability, and operational limits.
 func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (CapabilitiesResult, error) {
 	policies := []string{PolicyFixture, PolicyModel}
@@ -95,6 +125,7 @@ func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (Capabi
 		"session.stop",
 		"session.shop",
 	}
+	objectiveOps := ObjectiveOperations()
 	return CapabilitiesResult{
 		SchemaVersion:     SchemaVersion,
 		Fixture:           FixtureName,
@@ -124,9 +155,10 @@ func (s *Service) Capabilities(_ context.Context, _ CapabilitiesRequest) (Capabi
 			MinFixtureGold:  MinBackgroundGold,
 			MaxFixtureGold:  MaxBackgroundGold,
 		},
+		Objectives: NewObjectiveCapabilities(),
 		Operations: append(
 			[]string{"capabilities", "assign", "observe", "intervene", "review", "events"},
-			sessionOps...,
+			append(append([]string{}, sessionOps...), objectiveOps...)...,
 		),
 		SupportedObjectives: []string{ObjectiveBuyBread},
 		Limits: Limits{
@@ -292,6 +324,9 @@ func (s *Service) Assign(ctx context.Context, req AssignRequest) (RunState, erro
 			}
 			if sess.Status != SessionStatusIdle {
 				return ConflictError("session is not idle")
+			}
+			if err := refuseWhileObjectiveDriverLive(ctx, conn, sess.SessionID); err != nil {
+				return err
 			}
 			if sess.Revision != expectedSessionRev {
 				return ConflictError("stale expected_session_revision")

@@ -49,6 +49,7 @@ type Session struct {
 	shopUsed           bool
 	charName           string
 	lastSeq            uint64
+	identity           identityState
 	beforeBuy          func() error
 	preBuyEvidence     harness.DarkPawnsShopDecisionEvidence
 	closeOnce          sync.Once
@@ -149,6 +150,7 @@ func connectWithCaller(ctx context.Context, caller toolCaller) (*Session, error)
 	}
 	connected = true
 	sess.lastSeq = payload.Seq
+	sess.identity.connectStatus = payload.State.Status
 
 	// dp-play-mcp owns authentication. Never replay a prompt as a credential request.
 	if !payload.PromptReceived || !payload.State.GMCPEnabled || !isLoggedIn(payload) {
@@ -527,6 +529,10 @@ func (s *Session) sendCommand(ctx context.Context, command string) (toolPayload,
 		s.mu.Unlock()
 		return toolPayload{}, ReasonSessionClosed, harness.UnavailableError("darkpawns session is closed")
 	}
+	if err := s.identity.gate(); err != nil {
+		s.mu.Unlock()
+		return toolPayload{}, ReasonIdentityMismatch, err
+	}
 	prevSeq := s.lastSeq
 	caller := s.caller
 	s.mu.Unlock()
@@ -555,6 +561,9 @@ func (s *Session) sendCommand(ctx context.Context, command string) (toolPayload,
 	}
 	if !payload.State.Connected {
 		return toolPayload{}, ReasonDisconnected, harness.UnavailableError("darkpawns session disconnected")
+	}
+	if err := s.checkResponseIdentity(payload); err != nil {
+		return toolPayload{}, ReasonIdentityMismatch, err
 	}
 	if payload.Seq <= prevSeq {
 		return toolPayload{}, ReasonNonIncreasingSeq, harness.UnavailableError("darkpawns non-increasing sequence")

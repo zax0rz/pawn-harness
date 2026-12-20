@@ -93,6 +93,36 @@ func New(svc *harness.Service, logOut io.Writer) *mcp.Server {
 		Description: "Queue one bounded bread purchase for an idle durable session without inline game I/O.",
 	}, svc.SessionShop)
 
+	registerTool(server, &mcp.Tool{
+		Name:        "objective.start",
+		Description: "Start an ordered objective (legs verified only from observations) on an idle durable session.",
+	}, svc.ObjectiveStart)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "objective.attach",
+		Description: "Fetch a read-only snapshot of an objective, including per-leg evidence.",
+	}, svc.ObjectiveAttach)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "objective.pause",
+		Description: "Pause an active objective so the worker takes no further steps.",
+	}, svc.ObjectivePause)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "objective.resume",
+		Description: "Resume a paused objective without sending any command.",
+	}, svc.ObjectiveResume)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "objective.stop",
+		Description: "Stop an open objective (terminal) and return its session to idle.",
+	}, svc.ObjectiveStop)
+
+	registerTool(server, &mcp.Tool{
+		Name:        "objective.finish",
+		Description: "Explicitly finish an objective; completes only when every leg has observation evidence.",
+	}, svc.ObjectiveFinish)
+
 	return server
 }
 

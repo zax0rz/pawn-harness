@@ -566,6 +566,11 @@ func (s *Service) sessionControl(ctx context.Context, op string, req SessionCont
 			if err := suppressPendingBackgroundObservationsForSession(ctx, conn, sessionID, ReasonSessionStopped, now); err != nil {
 				return err
 			}
+			objEvents, err := stopOpenObjectiveForSession(ctx, conn, sessionID, now)
+			if err != nil {
+				return err
+			}
+			sessPending = append(sessPending, objEvents...)
 			stopData := map[string]any{
 				"origin":                OriginSupervisor,
 				"previous_status":       sess.Status,
