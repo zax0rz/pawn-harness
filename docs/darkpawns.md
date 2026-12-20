@@ -99,3 +99,36 @@ export PAWN_MEMENTO_SOURCE_WORLD=kir-test-v1
 * When active, `dp_find_bread` emits sanitized `memory` metadata (`schema_version`, `mode`, `source_digest`, `memory_digest`, and `references`) on the exploration result and per-decision step references without paths, passwords, raw text, or future-event fields.
 
 **Limitations (v1 vertical slice):** Read-only import of a single prior `dp_find_bread` journal only; no dreaming, remote consolidation, automatic journal discovery, multi-journal merging, or interactive forgetting/review workflow. Location lookup uses internal GMCP room numbers (never shown to the model), so renumbered rooms will not match prior experience.
+
+### Experimental bread errand instructions
+
+A decision policy can use `darkpawns.BreadTask.Directive()` to select the
+instruction for the next decision. Build the task again on each fresh
+observation. Use the current location and a confirmed purchase receipt.
+
+| Evidence | Phase | Goal |
+| --- | --- | --- |
+| No purchase, outside the bakery | EXPLORE | Find the bakery |
+| No purchase, inside the bakery | PURCHASE | List stock and buy a loaf |
+| Verified purchase, away from home | RETURN | Carry the loaf home |
+| Verified purchase, currently home | WAIT | Stay for the player |
+
+For example, after the policy has validated its current observation and
+receipt state, construct the instructions as follows.
+
+```go
+phase, directive := (darkpawns.BreadTask{
+    AtShop: atShop, AtHome: atHome, PurchaseVerified: receiptVerified,
+}).Directive()
+instructions := string(phase) + ". " + directive
+```
+
+Use the bakery as `current_leg` before purchase and home after purchase.
+Keep all eligible actions available. An uncertain purchase stops the
+driver for reconciliation. A wait choice away from home earns no credit.
+If the player leaves home again with the loaf, the next phase is RETURN.
+
+This helper only provides instructions. It does not store receipts,
+authorize purchases, drive a session or enable a new CLI or MCP command.
+The caller remains responsible for those checks and for confirming that
+the character actually waited at home.
