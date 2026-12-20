@@ -185,3 +185,48 @@ room gets no map view. Start cold to discard stale knowledge. Maps are
 snapshots, so select the latest completed trip explicitly to carry updates
 forward. Remembered exits can change. Check current observations before
 moving and verify arrival independently.
+
+### Travel guidance · `harness.Guide`
+
+`Guide(view NavPolicyView) Guidance` is an opt-in, stateless helper for
+policies that build model prompts. It reads only the policy view and
+returns `Mode`, `Direction` and a fixed-template `Instruction`. It never
+echoes room names, signs or failure text, and it exposes no IDs.
+
+- `RECOVER` takes precedence. It is returned on any `last_failure`, or
+  when the character is not standing (fighting, resting, sitting and so
+  on). `Direction` is empty, and the instruction is specific to the
+  reason. Exhaustion, posture and combat state that known routes remain
+  valid. A transient refusal never removes the edge from the map.
+- `NAVIGATE` is returned only for a confirmed route to the current leg:
+  no tentative hops, every hop named, the route ending at the leg and not
+  passing through it earlier. The first exit must be visible exactly once,
+  without a conflicting sign, offered as `move <dir>`, and agree with exit
+  memory. The newest history entry from this room in that direction must
+  not contradict it. A move that arrived elsewhere always conflicts. A
+  stay conflicts unless the edge still records zero stays and the
+  character stands with at least 8 MV. Missing vitals or exit memory fail
+  closed.
+- `EXPLORE` covers everything else. Untried frontier exits are never
+  treated as a route.
+
+`Guidance.CueFor(option)` returns the fixed `GuidanceCue` for the one
+matching NAVIGATE option, so callers can append it to that option's
+description. Every other option is returned unchanged, and nothing is
+filtered or forced. Send the offered option itself, never the annotated
+description. For errands, `darkpawns.GuideTravel(directive, view)` applies
+Guide only to travel phases (EXPLORE, RETURN, SEEK_WATER). It keeps the
+directive's goal sentence and replaces the remaining, possibly conflicting
+travel advice with the guidance. PURCHASE, REFILL and WAIT pass through
+unchanged, so a recovery or stale route cue never replaces a purchase or
+a delivery wait. Existing workers and prompts do not call Guide, and their
+behaviour is unchanged.
+
+On RETURN without a confirmed route, GuideTravel uses the EXPLORE mode
+with a different instruction. Retrace successful moves in recent history.
+If the trail still reaches home, the helper removes loops and looks for
+a unique visible sign naming the preceding room. A matching offered exit
+is a suggestion only. It gets no confirmed cue. The helper never assumes
+that reversing a compass direction leads back. Truncated history, duplicate
+names, and changed exits can make retracing ambiguous. RECOVER and confirmed
+routes still take priority.
