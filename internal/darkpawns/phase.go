@@ -1,7 +1,10 @@
 package darkpawns
 
-// BreadPhase is a policy instruction, never authorization to send a command.
-type BreadPhase string
+// ErrandPhase identifies the current policy instruction.
+type ErrandPhase string
+
+// BreadPhase preserves the bread-only API.
+type BreadPhase = ErrandPhase
 
 const (
 	Explore       BreadPhase = "EXPLORE"
@@ -22,14 +25,18 @@ type BreadTask struct {
 // Directive supplies only the current task. The caller retains the complete
 // menu and independently verifies purchase, arrival and waiting.
 func (task BreadTask) Directive() (BreadPhase, string) {
-	switch {
-	case task.PurchaseVerified && task.AtHome:
-		return WaitForPlayer, "You are home with the loaf. Stay here and wait for the player. Choose wait."
-	case task.PurchaseVerified:
-		return ReturnHome, "Carry the loaf back to the destination in current_leg. Use a return route if present, checking tentative directions against visible exits. Choose one offered move toward home."
-	case task.AtShop:
-		return Purchase, "You are at the bakery. List the stock, then buy one loaf of bread at the listed price. Choose one offered action."
-	default:
-		return Explore, "Find the bakery in current_leg. Explore untried exits and avoid loops. Choose one offered move."
+	stop := breadStop(task.AtShop)
+	if task.PurchaseVerified {
+		stop = ErrandStop{Key: "delivery", Here: task.AtHome,
+			Travel: Directive{ReturnHome, "Carry the loaf back to the destination in current_leg. Use a return route if present, checking tentative directions against visible exits. Choose one offered move toward home."},
+			Action: Directive{WaitForPlayer, "You are home with the loaf. Stay here and wait for the player. Choose wait."}}
 	}
+	next := stop.directive()
+	return next.Phase, next.Instruction
+}
+
+func breadStop(here bool) ErrandStop {
+	return ErrandStop{Key: "bread", Here: here,
+		Travel: Directive{Explore, "Find the bakery in current_leg. Explore untried exits and avoid loops. Choose one offered move."},
+		Action: Directive{Purchase, "You are at the bakery. List the stock, then buy one loaf of bread at the listed price. Choose one offered action."}}
 }

@@ -132,3 +132,19 @@ This helper only provides instructions. It does not store receipts,
 authorize purchases, drive a session or enable a new CLI or MCP command.
 The caller remains responsible for those checks and for confirming that
 the character actually waited at home.
+
+### Multi-stop errands
+
+Use `ErrandPlan.Next(verified)` inside the adapter on each observation.
+Give each task a unique key, a current `Here` flag, and separate travel and
+arrival instructions. Two tasks can use the same location. Pass the ordered
+keys of completed tasks from independently verified game evidence. Skipping
+a task returns an error. A complete prefix covering every task returns
+`remaining=false`.
+
+`ProvisionTask.Directive()` illustrates buying bread, filling a water skin
+and returning home to wait. The caller verifies purchase and refill, checks
+inventory again at delivery and confirms the wait. Visiting a fountain or
+drinking directly cannot establish that the player carries water.
+The helper only selects instructions. The caller owns action availability,
+command limits, receipts and termination. This adds no CLI command.
