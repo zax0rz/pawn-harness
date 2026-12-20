@@ -163,3 +163,25 @@ an already reached destination or a disconnected map. Tentative matches
 never become confirmed edges until supported by an actual send and fresh
 observation. The policy chooses each action, including when to finish.
 Neither matching a name nor receiving a route earns checkpoint credit.
+
+### Carry a map across logins
+
+Set the optional `recall_from` field on `objective.start` to the ID of a
+completed objective with a map for the same character in this database.
+Keep a separate database per world and character namespace. The service
+cannot distinguish two servers using identical character and room IDs.
+
+The new objective gets a private copy of observed rooms, visits, exit signs
+and directed travel evidence. It starts with an empty movement history and
+cycle trail. It inherits no commands, budget use, goals or pending actions.
+Reusing the request ID with a different source is a conflict. A missing,
+incomplete, mapless or other character's source is rejected. Omit the field
+for a cold start. To retain the copy, enable Memento on the driver from the
+first step. Enable Wayfinding for route hints. A step without memory clears
+the map on its next accepted observation.
+
+The room cap remains 201 across imports. At capacity a previously unseen
+room gets no map view. Start cold to discard stale knowledge. Maps are
+snapshots, so select the latest completed trip explicitly to carry updates
+forward. Remembered exits can change. Check current observations before
+moving and verify arrival independently.
