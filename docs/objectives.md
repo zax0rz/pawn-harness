@@ -230,3 +230,13 @@ is a suggestion only. It gets no confirmed cue. The helper never assumes
 that reversing a compass direction leads back. Truncated history, duplicate
 names, and changed exits can make retracing ambiguous. RECOVER and confirmed
 routes still take priority.
+
+## Remembering the walk home
+
+A map stores directed travel evidence. A separate bounded walk remembers how the character reached the current room from its observed starting point. Revisiting a room removes the intervening loop. The short cycle detector and the policy's recent movement history still start fresh after recall.
+
+With Wayfinding enabled, a policy may receive a single `backtrack` suggestion when the active goal identifies the observed origin unambiguously. Its `confirmed` flag distinguishes a known route from a tentative reverse step. Walking east successfully does not establish that west leads back. A tentative step needs a compatible visible exit. Check the next observation before relying on it. Lost continuity, conflicting signs and refusals can suppress the suggestion. A route suggestion alone never verifies arrival.
+
+Go callers can opt into `LocalIdentity` on `ObjectiveStepOptions` or `ObjectiveWorkerConfig`. Keep the setting enabled throughout the walk and return. Two rooms with the same name can then appear as distinct labels such as `place_1` and `place_2`. A remembered exit can identify a previously observed destination. Labels follow observation order within the selected map. They have no meaning across unrelated maps. With this option, a blocked movement breaks the cycle trail.
+
+Explicit same-character recall carries the walk and previously assigned labels alongside the map. A cold start discards them. Keep a separate database per world and character namespace. See the synthetic replay in [the return tests](../internal/harness/replay24_test.go) for the same walk with recall, without recall and after unexpected relocation.

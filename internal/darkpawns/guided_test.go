@@ -137,6 +137,39 @@ func TestRetraceHome(t *testing.T) {
 	}
 }
 
+func TestGuideTravelUsesObservedBacktrack(t *testing.T) {
+	v := guidedView()
+	v.Memento = &harness.MementoView{
+		Version:   2,
+		Places:    2,
+		Backtrack: &harness.BacktrackHint{Direction: "west", Destination: "Square", Confirmed: false},
+	}
+	v.CurrentLeg = "Square"
+	v.History = nil // fresh history after service restart
+	v.Observation.RoomName = "Lane"
+	v.Observation.Exits = []harness.NavExit{{Direction: "west"}, {Direction: "east", Name: "Bakery"}}
+	d := Directive{ReturnHome, "Return home. Pick an exit."}
+	got, g, ok := GuideTravel(d, v)
+	if !ok || g.Mode != harness.GuidanceExplore || g.Direction != "" {
+		t.Fatalf("tentative reverse must not become NAVIGATE: %+v", g)
+	}
+	if !strings.Contains(got.Instruction, "move west") || !strings.Contains(got.Instruction, "unverified") {
+		t.Fatalf("missing guarded reverse guidance: %q", got.Instruction)
+	}
+	if g.CuedOption(v.Options) != "" {
+		t.Fatal("unverified reverse must not carry confirmed cue")
+	}
+	v.Options = []string{"move east", "finish"}
+	if got := observedBacktrack(v); got != "" {
+		t.Fatalf("unoffered reverse accepted: %q", got)
+	}
+	v.Options = []string{"move west", "finish"}
+	v.Observation.LastFailure = "closed"
+	if got := observedBacktrack(v); got != "" {
+		t.Fatalf("refused reverse accepted: %q", got)
+	}
+}
+
 func TestRetraceRequiresVisiblePredecessor(t *testing.T) {
 	v := guidedView()
 	v.CurrentLeg = "Square"

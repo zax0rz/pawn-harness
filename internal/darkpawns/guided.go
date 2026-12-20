@@ -31,8 +31,10 @@ func GuideTravel(d Directive, v harness.NavPolicyView) (Directive, harness.Guida
 	}
 	g := harness.Guide(v)
 	if d.Phase == ReturnHome && g.Mode == harness.GuidanceExplore {
-		g.Instruction = "Retrace your successful moves toward current_leg using history and visible exits. Skip failed moves. Do not assume exits are reversible."
-		if dir := homewardExit(v); dir != "" {
+		g.Instruction = "Retrace your successful moves toward current_leg using the observed map, history and visible exits. Skip failed moves. Do not assume exits are reversible."
+		if hint := observedBacktrack(v); hint != "" {
+			g.Instruction += " The observed walk offers a guarded single reverse back toward the origin: move " + hint + " (unverified unless confirmed by landing; do not treat it as a confirmed reciprocal edge)."
+		} else if dir := homewardExit(v); dir != "" {
 			g.Instruction += " The visible exit back along your trail suggests move " + dir + "."
 		}
 		g.Instruction += " Choose one offered option."
@@ -47,6 +49,37 @@ func travelGoal(instruction string) string {
 		return instruction[:i+1]
 	}
 	return instruction
+}
+
+// observedBacktrack validates a tentative single reverse from the persisted
+// observed-origin walk against the current view. Confirmed navigation still
+// comes exclusively from harness.Guide.
+func observedBacktrack(v harness.NavPolicyView) string {
+	if v.Memento == nil || v.Memento.Backtrack == nil || v.Memento.Backtrack.Confirmed {
+		return ""
+	}
+	hint := v.Memento.Backtrack
+	home, here := v.CurrentLeg, v.Observation.RoomName
+	if home == "" || here == "" || home == here || v.Observation.LastFailure != "" {
+		return ""
+	}
+	if _, ok := canonicalDirection(hint.Direction); !ok || !slices.Contains(v.Options, harness.NavMovePrefix+hint.Direction) {
+		return ""
+	}
+	matches := 0
+	for _, x := range v.Observation.Exits {
+		if x.Direction != hint.Direction {
+			continue
+		}
+		if x.Name != "" && x.Name != hint.Destination {
+			return ""
+		}
+		matches++
+	}
+	if matches != 1 {
+		return ""
+	}
+	return hint.Direction
 }
 
 // homewardExit follows a loop-erased trail starting at home. Use a visible
