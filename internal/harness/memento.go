@@ -80,7 +80,7 @@ func (m *travelMap) observe(obs NavObservation, p *ObjectiveIntent) *MementoView
 	if prev != id {
 		r.Visits++
 	}
-	if p != nil && p.Status == IntentSent && prev != "" && p.FromRoomID == prev {
+	if !obs.TransientFailure && p != nil && p.Status == IntentSent && prev != "" && p.FromRoomID == prev {
 		from := m.Rooms[prev]
 		dir := strings.TrimPrefix(p.Command, NavMovePrefix)
 		e := from.Edges[dir]
