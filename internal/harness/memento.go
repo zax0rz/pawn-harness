@@ -8,6 +8,8 @@ import (
 // MementoView is the policy's local map. Only names and directions observed
 // during this objective leave the graph. No target or world data is consulted.
 type MementoView struct {
+	Minor   int          `json:"minor,omitempty"`
+	Route   []RouteStep  `json:"return_route,omitempty"`
 	Version int          `json:"version"`
 	Places  int          `json:"places_seen"`
 	Visits  int          `json:"visits_here"`
@@ -32,6 +34,7 @@ type mappedRoom struct {
 	Name    string
 	Visits  int
 	Visible []string
+	Signs   map[string]string `json:"signs,omitempty"`
 	Edges   map[string]travelEdge
 }
 type travelEdge struct {
@@ -63,8 +66,12 @@ func (m *travelMap) observe(obs NavObservation, p *ObjectiveIntent) *MementoView
 	}
 	r.Name = obs.RoomName
 	r.Visible = nil
+	r.Signs = make(map[string]string)
 	for _, x := range obs.Exits {
 		r.Visible = append(r.Visible, x.Direction)
+		if x.Name != "" {
+			r.Signs[x.Direction] = x.Name
+		}
 	}
 	prev := ""
 	if n := len(m.Trail); n > 0 {

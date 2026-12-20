@@ -112,8 +112,8 @@ const (
 func objectiveConfigFromEnv(objectiveSteps int) (*harness.ObjectiveWorkerConfig, func(), int) {
 	noop := func() {}
 	flag, enabled := os.LookupEnv("PAWN_OBJECTIVE_MEMENTO")
-	if enabled && flag != "2" {
-		return nil, noop, failInvalid("PAWN_OBJECTIVE_MEMENTO must be unset or 2")
+	if enabled && flag != "2" && flag != "2.1" {
+		return nil, noop, failInvalid("PAWN_OBJECTIVE_MEMENTO must be unset, 2 or 2.1")
 	}
 	dpRaw, dpSet := os.LookupEnv(envObjectiveDP)
 	if dpSet && dpRaw != "1" {
@@ -157,7 +157,7 @@ func objectiveConfigFromEnv(objectiveSteps int) (*harness.ObjectiveWorkerConfig,
 			return nil, noop, harness.ExitCode(he)
 		}
 		cfg := &harness.ObjectiveWorkerConfig{
-			Memento: enabled, Adapter: lazy, Policy: policy, PolicyKind: kind, ViewMode: view,
+			Memento: enabled, Wayfinding: flag == "2.1", Adapter: lazy, Policy: policy, PolicyKind: kind, ViewMode: view,
 			MaxStepsPerDrain: objectiveSteps, CharacterID: charName,
 		}
 		return cfg, func() {
@@ -173,7 +173,7 @@ func objectiveConfigFromEnv(objectiveSteps int) (*harness.ObjectiveWorkerConfig,
 			return nil, noop, failInvalid("PAWN_OBJECTIVE_WORLD could not be opened")
 		}
 		return &harness.ObjectiveWorkerConfig{
-			Memento: enabled, Adapter: world, Policy: navworld.Seeker{}, PolicyKind: "mock_seeker", ViewMode: view, MaxStepsPerDrain: objectiveSteps,
+			Memento: enabled, Wayfinding: flag == "2.1", Adapter: world, Policy: navworld.Seeker{}, PolicyKind: "mock_seeker", ViewMode: view, MaxStepsPerDrain: objectiveSteps,
 		}, noop, 0
 	case objectiveSteps != 0:
 		return nil, noop, failInvalid("--objective-steps requires PAWN_OBJECTIVE_WORLD or PAWN_OBJECTIVE_DP=1")

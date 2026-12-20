@@ -77,8 +77,14 @@ func TestObjectiveDPValidEnvScriptedAndSeeker(t *testing.T) {
 	t.Setenv("PAWN_OBJECTIVE_SCRIPT", script)
 	t.Setenv("PAWN_OBJECTIVE_MEMENTO", "2")
 	cfg, done, code = objectiveConfigFromEnv(0)
-	if code != 0 || cfg == nil || !cfg.Memento || cfg.PolicyKind != "scripted" {
+	if code != 0 || cfg == nil || !cfg.Memento || cfg.Wayfinding || cfg.PolicyKind != "scripted" {
 		t.Fatalf("scripted cfg %+v code %d", cfg, code)
+	}
+	done()
+	t.Setenv("PAWN_OBJECTIVE_MEMENTO", "2.1")
+	cfg, done, code = objectiveConfigFromEnv(0)
+	if code != 0 || cfg == nil || !cfg.Wayfinding || !cfg.Memento {
+		t.Fatalf("wayfinding cfg %+v code %d", cfg, code)
 	}
 	done()
 }
