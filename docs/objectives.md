@@ -100,3 +100,41 @@ The six operations are exposed as `pawn <op> --json` (one JSON object on stdin, 
 ### Driving one objective on a private Dark Pawns server
 
 `PAWN_OBJECTIVE_DP=1` (unset or exactly `1`; anything else exits 2) makes `pawn-worker` drive objectives through `darkpawns.NavAdapter` against a loopback server. It is mutually exclusive with `PAWN_OBJECTIVE_WORLD` and with `PAWN_DP_WORKER=1` (both exit 2). It uses the shop adapter's environment checks: `PAWN_DP_MCP` (absolute executable), `DP_HOST=127.0.0.1`, `DP_PORT`, `DP_CHAR_NAME`, `DP_CHAR_PASS`; credentials come only from the environment and are never logged. Only objectives whose `character_id` equals `DP_CHAR_NAME` are run; others are skipped untouched. The session connects lazily on the first step of a matching objective and is closed on exit. Before navigation and on each response the worker checks the fresh GMCP `Char.Status` name against the configured character, ignoring case. An absent or mismatched identity blocks further commands on that connection. The adapter spaces all navigation commands, including observation probes, by at least 110 ms to stay below ten commands per second. `PAWN_OBJECTIVE_SCRIPT` (absolute path to a JSON array of option strings) selects the `scripted` policy; otherwise the `mock_seeker` policy runs. No model policy is available. `--objective-steps N` and `PAWN_OBJECTIVE_VIEW` apply. At exit the worker prints one stderr line `pawn-worker: dp_commands {"look":N,"exits":M,"moves":K}` counting commands sent.
+
+## Memento v2 · an observed map
+
+Set `PAWN_OBJECTIVE_MEMENTO=2` on each navigation worker, or set
+`Memento: true` in Go on `ObjectiveWorkerConfig` or `ObjectiveStepOptions`.
+Leave the variable unset for the original view. Other values are invalid.
+This is separate from the offline shop journal in Memento v1.
+
+The map belongs to one objective in the existing SQLite store. It survives
+worker restarts. The first fresh observation made with memory disabled
+clears that objective's map. A new objective starts empty, including for
+the same character. Do not switch worlds under an open objective.
+
+Each accepted room observation updates the visible exits. An intent marked
+sent followed by a fresh observation connects the previous room to the
+new one in the direction attempted. Room identity comes from the adapter,
+so two places can have the same name. No reverse connection is assumed.
+A return to the same room increments the stayed count and clears the old
+destination for that direction. A stale read changes nothing. Ambiguous
+delivery or an unexpected relocation breaks the trail. A recorded send
+cannot prove why a room changed, and a past path can become impassable.
+
+The policy and the supervisor's `objective.decision` event receive a
+`memento` block with the following fields when a room can be identified.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | 2 |
+| `places_seen`, `visits_here` | Distinct rooms seen and arrivals here, including the initial visit. Waiting does not add visits. |
+| `exits` | Currently visible directions in game order, with confirmed send counts, stays and last observed destination names. Zero attempts means untried on this map. |
+| `repeated_cycle_length` | Shortest repeated circuit of 2–6 transitions after two complete laps, when present. |
+| `known_path_to_other_untried_exits` | A shortest recorded path of at most eight moves to another room with an untried exit, when known. Ties follow observed exit order. |
+
+The graph uses private room keys. The block carries no keys, hidden exits,
+target coordinates or directions inferred from the world. It never changes
+the available actions, advances a leg, or sends a command. Existing scripted
+and mock policies can ignore it. Inspect `session.events` for the evidence
+shown at each decision. Only the policy view is suitable for a model.

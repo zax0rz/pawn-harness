@@ -23,6 +23,7 @@ type WorkerOptions struct {
 
 // ObjectiveWorkerConfig wires a navigation adapter and policy into the worker.
 type ObjectiveWorkerConfig struct {
+	Memento bool
 	Adapter NavAdapter
 	Policy  NavPolicy
 	// ViewMode is ViewModeCurrentLeg (default) or ViewModeItinerary.
@@ -353,7 +354,7 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 		if !ok {
 			return steps, nil
 		}
-		res, err := s.ObjectiveStep(ctx, id, d.cfg.Adapter, d.cfg.Policy, ObjectiveStepOptions{ViewMode: d.cfg.ViewMode, PolicyKind: d.cfg.PolicyKind})
+		res, err := s.ObjectiveStep(ctx, id, d.cfg.Adapter, d.cfg.Policy, ObjectiveStepOptions{Memento: d.cfg.Memento, ViewMode: d.cfg.ViewMode, PolicyKind: d.cfg.PolicyKind})
 		if err != nil {
 			if ctx.Err() != nil {
 				return steps, SanitizeError(ctx.Err())

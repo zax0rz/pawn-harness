@@ -19,6 +19,7 @@ const StepBusy = "busy"
 
 // ObjectiveStepOptions configures what the supervisor supplies to the policy.
 type ObjectiveStepOptions struct {
+	Memento bool
 	// ViewMode is ViewModeCurrentLeg (default) or ViewModeItinerary.
 	ViewMode string
 	// LeaseTTL is the driver lease duration (default DefaultObjectiveLeaseTTL).
@@ -126,6 +127,7 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 		return ObjectiveStepResult{Outcome: StepStale, Snapshot: snap}, UnavailableError("observation unavailable")
 	}
 	obs = cloneObservation(obs)
+	var memory *MementoView
 	stale, lost := false, false
 	snap, err = s.objectiveTx(ctx, "objective.observe", objectiveID, "", "", nil,
 		func(conn *sql.Conn, row *objectiveRow, sess *sessionRecord, now string) ([]pendingSessionEvent, error) {
@@ -137,7 +139,22 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 				// Paused or stopped while observing: record nothing.
 				return nil, nil
 			}
+			var pending *ObjectiveIntent
+			if row.State.Pending != nil {
+				p := *row.State.Pending
+				pending = &p
+			}
 			ev, isStale := applyObservation(row, obs, now)
+			if !isStale {
+				if opts.Memento {
+					if row.State.Map == nil {
+						row.State.Map = &travelMap{}
+					}
+					memory = row.State.Map.observe(obs, pending)
+				} else {
+					row.State.Map = nil
+				}
+			}
 			stale = isStale
 			return ev, nil
 		})
@@ -185,6 +202,12 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 
 	// 4. Decide. The view is built only from persisted, player-visible state.
 	view := buildPolicyView(snap, viewMode)
+	if memory != nil {
+		copyView := *memory
+		copyView.Exits = slices.Clone(memory.Exits)
+		copyView.Frontier = slices.Clone(memory.Frontier)
+		view.Memento = &copyView
+	}
 	var viewObsSeq uint64
 	if snap.LastObservation != nil {
 		viewObsSeq = snap.LastObservation.Seq
@@ -248,6 +271,9 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 				"pending_before": pendingStatus(st.Pending),
 			}
 			events := []pendingSessionEvent{}
+			if memory != nil {
+				data["memento"] = memory
+			}
 			addDecision := func(result string) {
 				data["result"] = result
 				events = append([]pendingSessionEvent{{Type: EventObjectiveDecision, Actor: ActorPolicy, Summary: "policy decision", Data: data}}, events...)

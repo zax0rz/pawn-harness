@@ -66,7 +66,8 @@ func PolicyObservation(o NavObservation) NavPolicyObservation {
 
 // NavPolicyView is everything the supervisor supplies to the policy for one decision.
 type NavPolicyView struct {
-	ViewMode string `json:"view_mode"`
+	Memento  *MementoView `json:"memento,omitempty"`
+	ViewMode string       `json:"view_mode"`
 	// Step is the objective step this decision will be charged as (1-based). A
 	// withheld decision is asked again with the same Step, and a restarted
 	// worker continues from the durable count.
