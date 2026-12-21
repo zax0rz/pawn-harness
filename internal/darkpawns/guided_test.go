@@ -159,13 +159,18 @@ func TestGuideTravelUsesObservedBacktrack(t *testing.T) {
 	if g.CuedOption(v.Options) != "" {
 		t.Fatal("unverified reverse must not carry confirmed cue")
 	}
+	v.Memento.Exits = []harness.ExitMemory{{Direction: "west", Attempts: 1, Stayed: 1}}
+	if rejected, _, _ := GuideTravel(d, v); strings.Contains(rejected.Instruction, "move west") {
+		t.Fatal("adapter repeated a breadcrumb rejected by exit memory")
+	}
+	v.Memento.Exits = nil
 	v.Options = []string{"move east", "finish"}
-	if got := observedBacktrack(v); got != "" {
+	if got := harness.TentativeBacktrack(v); got != "" {
 		t.Fatalf("unoffered reverse accepted: %q", got)
 	}
 	v.Options = []string{"move west", "finish"}
 	v.Observation.LastFailure = "closed"
-	if got := observedBacktrack(v); got != "" {
+	if got := harness.TentativeBacktrack(v); got != "" {
 		t.Fatalf("refused reverse accepted: %q", got)
 	}
 }

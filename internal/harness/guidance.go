@@ -213,6 +213,22 @@ func transientStayRecovered(v NavPolicyView, dir, dest string) bool {
 	return matches == 1
 }
 
+// TentativeBacktrack lets a travel adapter phrase the same unverified hint
+// as Guide. Never restore a suggestion rejected by recovery or exit evidence.
+func TentativeBacktrack(v NavPolicyView) string {
+	if _, recoverFirst := recoveryGuidance(v.Observation); recoverFirst {
+		return ""
+	}
+	if _, routed := validatedFirstHop(v); routed {
+		return ""
+	}
+	dir, confirmed, ok := validatedBacktrackHop(v)
+	if !ok || confirmed {
+		return ""
+	}
+	return dir
+}
+
 func validatedBacktrackHop(v NavPolicyView) (string, bool, bool) {
 	room := v.Observation.RoomName
 	leg := v.CurrentLeg
