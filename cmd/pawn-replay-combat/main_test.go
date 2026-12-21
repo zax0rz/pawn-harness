@@ -701,3 +701,16 @@ func TestProgressRequiresFreshLevelEvidence(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestSeparateRecoveryList(t *testing.T) {
+	data := encodeTrajectoryJSONL(t, makeDeltaSnapshots(t, "test", true, true, []replay.DeltaStep{loginStep()}))
+	for _, tc := range []struct {
+		list string
+		want int
+	}{{"rat,clerk", exitOK}, {"rat,,clerk", exitInvalid}, {"2.clerk", exitInvalid}} {
+		var out, err bytes.Buffer
+		if got := run([]string{"-safe-targets", "rat", "-rest-near", tc.list}, strings.NewReader(data), &out, &err); got != tc.want {
+			t.Fatalf("%s: %d, %s", tc.list, got, err.String())
+		}
+	}
+}

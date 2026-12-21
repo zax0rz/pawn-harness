@@ -45,6 +45,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	includeSteps := fs.Bool("steps", false, "include sanitized per-step timeline (no raw text, commands, or world IDs)")
 
 	safeTargetsRaw := fs.String("safe-targets", "", "required comma-separated allow-listed base mob keywords (e.g. rat,wolf)")
+	restNearRaw := fs.String("rest-near", "", "complete comma-separated list of idle mobs tolerated at rest (defaults to safe-targets)")
 	goalLevel := fs.Int("goal-level", defCfg.GoalLevel, "halt with level_reached at this level (>= 2)")
 	fleeBelowPct := fs.Int("flee-below-pct", defCfg.FleeBelowPct, "flee at or below this HP percent (1-99)")
 	recoverToPct := fs.Int("recover-to-pct", defCfg.RecoverToPct, "recover to this HP percent before standing (flee-below-pct+1..100)")
@@ -104,8 +105,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exitInvalid
 	}
 
+	var restNear []string
+	if *restNearRaw != "" {
+		restNear, err = parseSafeTargets(*restNearRaw)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "pawn-replay-combat: invalid: -rest-near requires lowercase base mob keywords")
+			return exitInvalid
+		}
+	}
 	cfg := combat.Config{
 		SafeTargets:       safeTargets,
+		RestNear:          restNear,
 		GoalLevel:         *goalLevel,
 		FleeBelowPct:      *fleeBelowPct,
 		RecoverToPct:      *recoverToPct,

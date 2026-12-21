@@ -78,3 +78,8 @@ A verified level transition requires fresh, consistent observations. A gain
 during combat does not prove a kill. Check the public score counters separately.
 Use one character per input and unique session aliases across reconnects.
 Raw captures can contain private data and must stay outside the repository.
+
+Use `-rest-near rat,clerk -safe-targets rat` to allow recovery beside an idle
+clerk without permitting attacks against the clerk. The recovery list replaces
+the default list. Supply every tolerated keyword, including numbered mobs'
+base keywords. Use only in an offline scenario whose bystanders you know.
