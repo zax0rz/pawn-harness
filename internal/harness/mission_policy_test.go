@@ -612,3 +612,34 @@ func TestMissionPolicyPublicObservationModeSameNameRooms(t *testing.T) {
 		t.Fatal("two distinct Long Hall rooms were merged")
 	}
 }
+
+func TestMissionPacingWithoutPrivateRoomKeys(t *testing.T) {
+	var calls []capturedCall
+	p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{}, captureChoose(&calls, "finish"))
+	defer p.Close()
+	// The live policy gets public observations. Identical room names can
+	// still have distinct exit signs, and three south moves can be progress.
+	var start mission.Observation
+	var history []string
+	for i, sign := range []string{"Arcade", "Park", "Square", "Pier", "Pier", "Pier"} {
+		cur := roomObs("", "Street", 5, mission.Exit{Direction: "south", Name: sign})
+		if i == 0 {
+			start = cur
+		}
+		_, err := p.Choose(t.Context(), mission.Request{ID: "walk", Spec: testSpec("w", "C", "water-bread"), Start: start, Current: cur, Steps: i, History: history, Options: missionTestOptions})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pacing := calls[len(calls)-1].prompt.Pacing
+		if pacing.ConsecutiveUnchanged != max(0, i-3) {
+			t.Fatalf("step %d: %+v", i, pacing)
+		}
+		if i == 3 && (pacing.SameActionStreak != 3 || !strings.Contains(pacing.Note, "progress")) {
+			t.Fatalf("lost progress guidance: %+v", pacing)
+		}
+		if i == 5 && !strings.Contains(pacing.Note, "escalate") {
+			t.Fatalf("missing stall guidance: %+v", pacing)
+		}
+		history = append(history, "move south")
+	}
+}
