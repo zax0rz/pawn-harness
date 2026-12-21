@@ -69,7 +69,8 @@ Use the same absolute `PAWN_DB` value in the CLI to inspect those runs. The MCP 
 
 - **Try today:** The synthetic shop, shared CLI/MCP state, durable sessions, bounded worker jobs, and optional model policies.
 - **Experimental:** [Dark Pawns](https://darkpawns.org/) is the first game adapter. The current examples cover a guarded purchase and a bounded bakery search on a disposable private instance. They're useful for studying decisions and recovery, not proof that a model can play the whole game. Some experiments use a prior journal as read-only memory. Remote-provider experiments are optional; the quickstart never calls one.
-- **In development:** Persistent multi-step objectives and recovery from wrong turns. A sightseeing round trip is the next milestone. Human-led companions and model training are research directions, not shipping features.
+- **Navigation:** [Ordered objectives](docs/objectives.md) verify arrival and support explicit recall of a completed map for the same character.
+- **Planned:** Durable character knowledge, memory decay, offline dreaming and companion play. See the [v1.0 release criteria](docs/ROADMAP.md#v10-release-criteria) and [working specification](docs/SPEC.md).
 
 Pawn is separate from Dark Pawns. The fixture and shared harness don't require the game.
 

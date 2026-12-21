@@ -9,3 +9,9 @@
 .env*
 coverage.*
 .DS_Store
+
+# Per-machine agent settings and build caches
+/.claude/
+/.gemini/
+/.mcp.json
+/.gocache/

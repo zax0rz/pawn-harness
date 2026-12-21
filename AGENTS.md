@@ -18,3 +18,28 @@ Only publish with authorization. Use public-safe synthetic evidence and inspect 
 For a substantive experiment or behavior change, keep a short Markdown record with the question, exact inputs and revisions, method, measured outcomes, negative control, limitations and paths to the original evidence. Include failures. Register it in the team's private evidence index before handoff. A lead can turn that record into a visual report without rerunning the experiment. See [field notes and publication](docs/pr-artifacts.md#field-notes-and-publication).
 
 Prefer self-contained HTML when the comparison benefits from graphics or interaction. Include a static image and a plain-language result in the PR when authorized. Check the image independently of GitHub's preview. Keep the generic harness independent of any game's brand.
+
+## Working in this repository
+
+Fetch origin, inspect the working tree and check the base of any stacked PR. Use a separate worktree per change. Keep the primary checkout on main. Preserve other contributors' uncommitted files and use a fast-forward update for a clean primary checkout.
+
+Read [the roadmap](docs/ROADMAP.md) for release criteria and [the design specification](docs/SPEC.md) for proposed behavior. Verify current behavior against the implementation, protocol docs and tests. Check existing Go packages and upstream SDKs before adding a dependency. Keep game vocabulary in adapters and model-specific code in providers.
+
+Run the CI checks from the module root on the exact revision under review. Check each exit status. The default suite must work without a game account, API key or paid request.
+
+```sh
+go mod verify
+test -z "$(gofmt -l .)"
+go build ./...
+go vet ./...
+go test -race ./...
+```
+
+Keep private trial runners, service credentials, model responses, game assets and local tool settings outside product changes. Inspect the staged diff including new files. A private experiment becomes a product feature only after review, synthetic regression coverage and user-facing documentation.
+
+## Memento and evaluation
+
+- Preserve the character's information boundary. Keep world identifiers and grading evidence out of policy inputs. Test missing observations, contradictory evidence and cross-character recall.
+- Score model proposals, guard interventions, dispatched commands and verified outcomes separately. A blocked purchase protects the character. It does not demonstrate that the model recognized a shortfall.
+- Before a run, record a prediction, what would disprove it, budgets and stopping conditions. Keep held-out episodes out of training, character retrieval and dreaming. Preserve failed attempts.
+- At handoff, capture a concrete moment, its evidence and denominator, a competing explanation and the next discriminating test. Record any paper or blog idea in the private writing queue. Keep identifying details out of public drafts.
