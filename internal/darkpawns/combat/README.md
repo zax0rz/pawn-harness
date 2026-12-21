@@ -83,3 +83,33 @@ opponent changes to another allowed mob, the pilot enters escape. Identical
 display names still cannot establish individual identity. A stale entity list
 cannot rule out a new player arrival. Keep the pilot offline until the adapter
 can reconcile these cases.
+
+## Offline combat workflow
+
+Run `go test -race ./internal/darkpawns/combat/...` from the module root.
+The combined fixture is `replay/TestAutomaticFleeNeedsNewRoomAndFightEnd`
+in [wimpy_test.go](replay/wimpy_test.go). It exercises an invented warrior
+with a learned kick, a low-health automatic escape, and a known safe room.
+No package sends commands.
+
+1. [Replay](replay/README.md) projects visible GMCP and text into an
+   observation. A proposal must refer to the current observation.
+2. [Capabilities](capabilities/README.md) builds a diagnostic menu from a
+   trusted, isolated practice response and current character state. Give
+   the model only ready actions. Validate a chosen action again. Class and
+   level on the listing must match the character. Rebuild after training.
+3. A server escape needs new automatic-attempt and success lines, fresh
+   room and entity data, combat ending and a changed room name. It increments
+   ServerEscapes separately from pilot-requested Escapes. Missing or split
+   evidence can leave an escape unclassified. Relocation alone does not
+   identify the cause.
+4. [Recovery](recovery/recovery.go) can suggest reorienting, moving along a
+   supplied safe route, resting, waiting, standing or escalating. It never
+   infers a reverse route from a flee. The combined fixture requires agreement
+   before rest. Recovery routes are not yet supplied by Memento.
+
+The integration is a synthetic test. The current mission worker cannot dispatch
+these abilities. Before enabling live combat, verify capture timing against
+real sessions, distinguish incapacitation from stale state, provide a single
+command budget and supervisor handoff during unresolved combat, and check that
+equipment and mount evidence are available to the player.

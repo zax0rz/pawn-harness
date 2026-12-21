@@ -275,18 +275,21 @@ type Entities struct {
 // Fresh means the adapter considers the snapshot current, and Connected that
 // the game link is up. Only values a mortal character can see belong here.
 type Observation struct {
-	Seq         uint64
-	Fresh       bool
-	Connected   bool
-	Vitals      *Vitals
-	Status      *Status
-	Progression *Progression
-	Affects     []string
-	Combat      *Combat
-	Equipment   map[string]Item
-	Inventory   []Item
-	Room        *Room
-	Entities    *Entities
+	// ServerEscape requires both the automatic flee messages and refreshed
+	// evidence of relocation and combat ending in the same observation.
+	ServerEscape bool
+	Seq          uint64
+	Fresh        bool
+	Connected    bool
+	Vitals       *Vitals
+	Status       *Status
+	Progression  *Progression
+	Affects      []string
+	Combat       *Combat
+	Equipment    map[string]Item
+	Inventory    []Item
+	Room         *Room
+	Entities     *Entities
 }
 
 // Proposal is one policy decision bound to the observation it was based on.
@@ -370,6 +373,7 @@ type State struct {
 	FleeAttempts   int
 	FailedFlees    int
 	Kills          int
+	ServerEscapes  int
 	Escapes        int
 	UnverifiedEnds int
 	FleeMoved      bool
@@ -475,7 +479,18 @@ func Observe(s State, o Observation) (State, Effect) {
 	s.obsCount++
 	s.LastSeq = o.Seq
 	s.ready = true
+	previousRoom := s.view.room
 	s.view = snapshot(o)
+	if o.ServerEscape && !s.view.fighting && !s.fleeOutstanding && previousRoom != "" && previousRoom != s.view.room &&
+		(s.Phase == PhaseEngaged || s.Phase == PhasePending || s.Phase == PhaseEscape) {
+		s.ServerEscapes++
+		s.FleeMoved = true
+		if s.unexpected {
+			return s.halt(ReasonUnexpectedCombat, eff, true)
+		}
+		s = s.clearEngagement()
+		s.Phase = PhaseRecover
+	}
 	eff.Accepted = true
 
 	// Settle fight evidence first so the kill that reaches the goal counts,
@@ -696,6 +711,11 @@ func (s State) clearEngagement() State {
 // roomSafeForRecovery reports whether every visible mob is allow-listed and
 // nobody in the room is fighting.
 func (s State) roomSafeForRecovery() bool {
+	for _, player := range s.view.players {
+		if player.Fighting {
+			return false
+		}
+	}
 	for _, m := range s.view.mobs {
 		k, ok := keyword(m.Target)
 		if m.Fighting || !ok || !s.cfg.safe[k] {
@@ -773,6 +793,7 @@ type Report struct {
 	TargetCondition      string `json:"target_condition,omitempty"`
 	RoomChangedAfterFlee bool   `json:"room_changed_after_flee,omitempty"`
 	Kills                int    `json:"kills"`
+	ServerEscapes        int    `json:"server_escapes"`
 	Escapes              int    `json:"escapes"`
 	FleeAttempts         int    `json:"flee_attempts"`
 	FailedFlees          int    `json:"failed_flees"`
@@ -789,6 +810,7 @@ func (s State) Report() Report {
 		HaltReason:           s.HaltReason,
 		Target:               s.TargetKeyword,
 		Kills:                s.Kills,
+		ServerEscapes:        s.ServerEscapes,
 		Escapes:              s.Escapes,
 		FleeAttempts:         s.FleeAttempts,
 		FailedFlees:          s.FailedFlees,
