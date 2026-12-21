@@ -21,7 +21,7 @@
 //   - Loops are bounded: revisiting a signature, returning to the room where
 //     the fight happened, repeated flees and exhausted budgets all escalate.
 //
-// Room identity is the visible name, area and environment. Two rooms can look
+// Room identity uses visible name, area, environment and exit directions. Two rooms can look
 // alike; that ambiguity is a stated limit. World identifiers have no field.
 package recovery
 
@@ -107,7 +107,7 @@ type Config struct {
 }
 
 // Location is a player-visible room signature.
-type Location struct{ Name, Area, Environment string }
+type Location struct{ Name, Area, Environment, Directions string }
 
 // Signature normalises a visible room. It is empty when the name is missing.
 func Signature(r *combat.Room) Location {
@@ -115,7 +115,7 @@ func Signature(r *combat.Room) Location {
 		return Location{}
 	}
 	n := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
-	return Location{n(r.Name), n(r.Area), n(r.Environment)}
+	return Location{n(r.Name), n(r.Area), n(r.Environment), n(r.Directions)}
 }
 
 type config struct {

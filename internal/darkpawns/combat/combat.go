@@ -91,6 +91,9 @@ type Config struct {
 	// Room.Entities mobs[].target without its numeric prefix. Anything else is
 	// an unsafe target. The list must be nonempty.
 	SafeTargets []string
+	// RestNear lists idle mob keywords tolerated during recovery only.
+	// A nil slice keeps the pilot default of trusting SafeTargets.
+	RestNear []string
 	// GoalLevel halts with level_reached once Char.Status.level reaches it.
 	GoalLevel int
 	// FleeBelowPct: at or below this HP percent while fighting, only flee is
@@ -150,6 +153,7 @@ func keyword(s string) (string, bool) {
 }
 
 type config struct {
+	restNear          map[string]bool
 	safe              map[string]bool
 	goalLevel         int
 	fleeBelowPct      int
@@ -190,6 +194,17 @@ func (c Config) validate() (config, error) {
 			return config{}, errInvalidConfig
 		}
 		out.safe[k] = true
+	}
+	out.restNear = out.safe
+	if c.RestNear != nil {
+		out.restNear = map[string]bool{}
+		for _, t := range c.RestNear {
+			k, ok := keyword(t)
+			if !ok || k != t {
+				return config{}, errInvalidConfig
+			}
+			out.restNear[k] = true
+		}
 	}
 	return out, nil
 }
@@ -243,6 +258,9 @@ type Item struct {
 // Room mirrors the player-visible parts of GMCP Room.Info. The room number
 // and exit destinations are world identifiers and are deliberately absent.
 type Room struct {
+	// Directions contains only visible exit labels in canonical order.
+	// Doors can change, so compare it as relocation evidence only in context.
+	Directions  string `json:"directions,omitempty"`
 	Name        string `json:"name"`
 	Area        string `json:"area"`
 	Environment string `json:"environment"`
@@ -365,7 +383,7 @@ type State struct {
 	pendingObs      int
 	fightingObs     int
 	fleeOutstanding bool
-	roomAtFlee      string
+	roomAtFlee      Room
 	unexpected      bool
 	approvedSeq     uint64
 
@@ -397,7 +415,7 @@ type view struct {
 	fighting  bool
 	target    string
 	condition string
-	room      string
+	room      Room
 	level     int
 	tnl       int
 	exp       int
@@ -414,7 +432,7 @@ func snapshot(o Observation) view {
 		fighting:  o.Combat.Fighting,
 		target:    o.Combat.Target,
 		condition: o.Combat.Condition,
-		room:      o.Room.Name,
+		room:      *o.Room,
 		level:     o.Status.Level,
 		tnl:       o.Progression.TNL,
 		exp:       o.Progression.Exp,
@@ -481,7 +499,7 @@ func Observe(s State, o Observation) (State, Effect) {
 	s.ready = true
 	previousRoom := s.view.room
 	s.view = snapshot(o)
-	if o.ServerEscape && !s.view.fighting && !s.fleeOutstanding && previousRoom != "" && previousRoom != s.view.room &&
+	if o.ServerEscape && !s.view.fighting && !s.fleeOutstanding && previousRoom.Name != "" && previousRoom != s.view.room &&
 		(s.Phase == PhaseEngaged || s.Phase == PhasePending || s.Phase == PhaseEscape) {
 		s.ServerEscapes++
 		s.FleeMoved = true
@@ -718,7 +736,7 @@ func (s State) roomSafeForRecovery() bool {
 	}
 	for _, m := range s.view.mobs {
 		k, ok := keyword(m.Target)
-		if m.Fighting || !ok || !s.cfg.safe[k] {
+		if m.Fighting || !ok || !s.cfg.restNear[k] {
 			return false
 		}
 	}
@@ -747,11 +765,9 @@ func (s State) outOfFight() (State, string) {
 		if s.fleeOutstanding {
 			s.fleeOutstanding = false
 			s.Escapes++
-			s.FleeMoved = s.FleeMoved || (s.roomAtFlee != "" && s.view.room != s.roomAtFlee)
+			s.FleeMoved = s.FleeMoved || (s.roomAtFlee.Name != "" && s.view.room != s.roomAtFlee)
 		}
-		if s.xpGained() {
-			s.Kills++ // someone else's kill or a lucky last round
-		}
+		// Damage grants XP before combat ends. An escape never proves a kill.
 		if s.unexpected {
 			return s, ReasonUnexpectedCombat
 		}

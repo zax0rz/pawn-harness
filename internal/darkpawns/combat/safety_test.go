@@ -91,9 +91,9 @@ func TestUnexpectedOpponentEscapesThenEscalates(t *testing.T) {
 		r.propose(kill(1, "rat"), true, "", "kill rat")
 		r.observe(obs(2, fighting("a brown rat", 2, 20)), PhaseEscape, "")
 		r.propose(Proposal{Seq: 2, Action: ActionFlee}, true, "", "flee")
-		// Someone else lands the killing blow as the character leaves.
+		// Damage XP may arrive before fleeing. A gain alone cannot credit a kill.
 		r.observe(obs(3, hp(20), progression(100, 900), room("A Dusty Lane"), mobs()), PhaseRecover, "")
-		if got := r.s.Report(); got.Kills != 1 || got.Escapes != 1 || got.HaltReason != "" {
+		if got := r.s.Report(); got.Kills != 0 || got.Escapes != 1 || got.HaltReason != "" {
 			t.Fatalf("report %+v", got)
 		}
 	})
@@ -297,4 +297,16 @@ func TestBudgetsHalt(t *testing.T) {
 			t.Fatalf("report %+v", got)
 		}
 	})
+}
+
+func TestRecoveryPermissionNeverAuthorizesAttack(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.RestNear = []string{"recruiter"}
+	r := start(t, cfg)
+	clerk := Mob{Name: "a recruiter", Target: "recruiter"}
+	r.observe(obs(1, hp(30), mobs(clerk)), PhaseRecover, "")
+	r.propose(Proposal{Seq: 1, Action: ActionRest}, true, "", "rest")
+	r.observe(obs(2, mobs(clerk)), PhaseIdle, "")
+	r.propose(kill(2, "recruiter"), false, ReasonUnsafeTarget, "")
+	r.observe(obs(3, hp(30), mobs(rat)), PhaseHalted, ReasonRecoveryUnsafe)
 }

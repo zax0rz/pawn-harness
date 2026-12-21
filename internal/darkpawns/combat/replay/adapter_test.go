@@ -448,3 +448,19 @@ func TestAdapterPreservesObservedEmptyEquipment(t *testing.T) {
 		t.Fatalf("equipment mutated: %#v", adapted.Observation.Equipment)
 	}
 }
+
+func TestSameNameFleeVisibleDirections(t *testing.T) {
+	a := NewAdapter(DefaultAdapterConfig())
+	first := healthyWireSnapshot(5)
+	first.State.Room.Value.Exits = map[string]int{"n": 100, "e": 200}
+	before := a.Adapt(first).Observation
+	second := healthyWireSnapshot(10)
+	second.State.Room.Value.Exits = map[string]int{"n": 100, "w": 300}
+	after := a.Adapt(second).Observation
+	if before.Room.Name != after.Room.Name || before.Room.Directions != "n e" || after.Room.Directions != "n w" {
+		t.Fatalf("public exits: %v %v", before.Room, after.Room)
+	}
+	if visibleDirections(map[string]int{"w": 1, "n": 2, "secret": 3}) != after.Room.Directions {
+		t.Fatal("destination numbers or hidden keys changed signature")
+	}
+}

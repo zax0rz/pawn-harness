@@ -436,7 +436,7 @@ func (a *Adapter) Adapt(snap WireSnapshot) AdaptedObservation {
 		obs.Room = &combat.Room{
 			Name:        r.Name,
 			Area:        r.Area,
-			Environment: r.Environment,
+			Environment: r.Environment, Directions: visibleDirections(r.Exits),
 		}
 		roomOK = true
 	}
@@ -517,7 +517,7 @@ func (a *Adapter) Adapt(snap WireSnapshot) AdaptedObservation {
 			addDiag(DiagEntitiesStale)
 			obs.Fresh = false
 		} else if st.Combat.Seq > a.lastSeq && st.Progression.Seq > a.lastSeq && obs.Room != nil &&
-			a.lastObs.Room != nil && obs.Room.Name != a.lastObs.Room.Name {
+			a.lastObs.Room != nil && *obs.Room != *a.lastObs.Room {
 			obs.ServerEscape = true
 		}
 	}
@@ -674,4 +674,15 @@ func cloneSlice[T any](s []T) []T {
 	out := make([]T, len(s))
 	copy(out, s)
 	return out
+}
+
+// Do not carry GMCP destination numbers or arbitrary map keys into the pilot.
+func visibleDirections(exits map[string]int) string {
+	var dirs []string
+	for _, d := range []string{"n", "e", "s", "w", "u", "d"} {
+		if _, ok := exits[d]; ok {
+			dirs = append(dirs, d)
+		}
+	}
+	return strings.Join(dirs, " ")
 }
