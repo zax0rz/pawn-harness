@@ -110,12 +110,21 @@ type gameState struct {
 	Physical    *PhysicalState
 }
 
+type helpEvent struct {
+	Seq       uint64
+	Topic     string
+	Text      string
+	More      bool
+	Malformed bool
+}
+
 type toolPayload struct {
 	SessionID      string
 	Seq            uint64
 	Text           string
 	PromptReceived bool
 	State          gameState
+	HelpEvents     []helpEvent
 }
 
 func parseToolPayload(res *mcp.CallToolResult) (toolPayload, error) {
@@ -180,6 +189,10 @@ func parseToolPayload(res *mcp.CallToolResult) (toolPayload, error) {
 		return toolPayload{}, err
 	}
 	physical := parsePhysicalState(stateObj)
+	helpEvents, err := parseHelpEvents(root)
+	if err != nil {
+		return toolPayload{}, err
+	}
 
 	return toolPayload{
 		SessionID:      sessionID,
@@ -194,7 +207,77 @@ func parseToolPayload(res *mcp.CallToolResult) (toolPayload, error) {
 			Inventory:   inv,
 			Physical:    physical,
 		},
+		HelpEvents: helpEvents,
 	}, nil
+}
+
+// parseHelpEvents extracts GMCP Help.Topic events from the optional "events"
+// array on dp-play-mcp command/observe responses (pkg/mudclient Event.Help).
+// Non-Help events and spoofed "help" fields on non-GMCP/other packages are
+// ignored. Malformed Help.Topic events are preserved with Malformed=true so
+// ReadHelp fails closed on fresh bad replies without disrupting other commands.
+func parseHelpEvents(root map[string]any) ([]helpEvent, error) {
+	rawEvents, exists := root["events"]
+	if !exists || rawEvents == nil {
+		return nil, nil
+	}
+	items, ok := rawEvents.([]any)
+	if !ok {
+		return nil, errProtocolData
+	}
+	var out []helpEvent
+	for _, rawEv := range items {
+		evMap, ok := rawEv.(map[string]any)
+		if !ok || evMap == nil {
+			return nil, errProtocolData
+		}
+		var seq uint64
+		if rawSeq, hasSeq := evMap["seq"]; hasSeq && rawSeq != nil {
+			parsedSeq, ok := parseUint64(rawSeq)
+			if !ok {
+				return nil, errProtocolData
+			}
+			seq = parsedSeq
+		}
+		kind := ""
+		if rawKind, hasKind := evMap["kind"]; hasKind && rawKind != nil {
+			s, ok := rawKind.(string)
+			if !ok {
+				return nil, errProtocolData
+			}
+			kind = s
+		}
+		pkg := ""
+		if rawPkg, hasPkg := evMap["package"]; hasPkg && rawPkg != nil {
+			s, ok := rawPkg.(string)
+			if !ok {
+				return nil, errProtocolData
+			}
+			pkg = s
+		}
+		if kind != "gmcp" || pkg != "Help.Topic" {
+			continue
+		}
+		helpObj, ok := asMap(evMap, "help")
+		if !ok {
+			out = append(out, helpEvent{Seq: seq, Malformed: true})
+			continue
+		}
+		topic, topicOK := asString(helpObj, "topic")
+		text, textOK := asString(helpObj, "text")
+		more, moreOK := asBool(helpObj, "more")
+		if !topicOK || !textOK || !moreOK {
+			out = append(out, helpEvent{Seq: seq, Malformed: true})
+			continue
+		}
+		out = append(out, helpEvent{
+			Seq:   seq,
+			Topic: topic,
+			Text:  text,
+			More:  more,
+		})
+	}
+	return out, nil
 }
 
 func parseSlotHeader(parent map[string]any, key string) (map[string]any, bool, bool, uint64, bool, error) {
