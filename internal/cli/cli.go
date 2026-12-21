@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zax0rz/pawn-harness/internal/harness"
+	"github.com/zax0rz/pawn-harness/internal/missionhost"
 )
 
 const maxStdinBytes = 1 << 20 // 1 MiB
@@ -17,6 +18,15 @@ const maxStdinBytes = 1 << 20 // 1 MiB
 // It reads at most one JSON object from stdin, writes exactly one JSON line to stdout,
 // writes diagnostics only to stderr, and returns the mapped exit code.
 func Run(ctx context.Context, svc *harness.Service, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return RunWithMission(ctx, svc, nil, args, stdin, stdout, stderr)
+}
+
+// MissionOpener opens the opt-in mission host for one invocation. It is nil when the
+// owner has not enabled missions, in which case mission.* operations are unknown.
+type MissionOpener func() (*missionhost.Host, error)
+
+// RunWithMission is Run plus the opt-in mission.* operations.
+func RunWithMission(ctx context.Context, svc *harness.Service, openMission MissionOpener, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	op, err := parseArgs(args)
 	if err != nil {
 		return writeError(err, stdout, stderr)
@@ -28,6 +38,13 @@ func Run(ctx context.Context, svc *harness.Service, args []string, stdin io.Read
 	}
 
 	var result any
+	if openMission != nil && strings.HasPrefix(op, "mission.") {
+		result, err = runMission(ctx, openMission, op, raw)
+		if err != nil {
+			return writeError(err, stdout, stderr)
+		}
+		return writeResult(result, stdout, stderr)
+	}
 	switch op {
 	case "capabilities":
 		var req harness.CapabilitiesRequest
@@ -136,7 +153,10 @@ func Run(ctx context.Context, svc *harness.Service, args []string, stdin io.Read
 	if err != nil {
 		return writeError(err, stdout, stderr)
 	}
+	return writeResult(result, stdout, stderr)
+}
 
+func writeResult(result any, stdout, stderr io.Writer) int {
 	b, mErr := json.Marshal(result)
 	if mErr != nil {
 		return writeError(harness.UnavailableError("failed to encode response"), stdout, stderr)
