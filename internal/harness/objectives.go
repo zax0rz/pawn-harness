@@ -575,8 +575,15 @@ func (s *Service) ObjectiveStart(ctx context.Context, req ObjectiveStartRequest)
 			if source == nil || source.CharacterID != sess.CharacterID || source.Status != ObjectiveStatusCompleted || source.State.Map == nil || len(source.State.Map.Rooms) == 0 {
 				return InvalidError("completed map unavailable for character")
 			}
-			// getObjective decoded a private copy. Logout breaks motion continuity.
-			row.State.Map = &travelMap{Rooms: source.State.Map.Rooms}
+			// getObjective decoded a private copy. Logout breaks motion continuity
+			// for cycle detection, while the separate loop-erased walk from the
+			// observed origin and character-local room aliases persist through
+			// explicit same-character recall.
+			row.State.Map = &travelMap{
+				Rooms:     source.State.Map.Rooms,
+				Walk:      cloneOriginWalk(source.State.Map.Walk),
+				NextAlias: source.State.Map.NextAlias,
+			}
 		}
 		if err := insertObjective(ctx, conn, row, now); err != nil {
 			return err

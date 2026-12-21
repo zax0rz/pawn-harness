@@ -63,6 +63,21 @@ func Guide(v NavPolicyView) Guidance {
 			Instruction: "Follow the confirmed route toward current_leg: next confirmed hop is " + dir + " (move " + dir + "). Choose one offered option.",
 		}
 	}
+	if dir, confirmed, ok := validatedBacktrackHop(v); ok {
+		if confirmed {
+			return Guidance{
+				Mode:        GuidanceNavigate,
+				Direction:   dir,
+				Instruction: "Follow the confirmed route toward current_leg: next confirmed hop is " + dir + " (move " + dir + "). Choose one offered option.",
+			}
+		}
+		return Guidance{
+			Mode: GuidanceExplore,
+			Instruction: "No confirmed route to current_leg is available from here. " +
+				"An unverified tentative backtrack along your prior walk suggests " + dir + " (move " + dir + "); " +
+				"do not assume exits are reversible, verify arrival after moving, and choose one offered option.",
+		}
+	}
 	return Guidance{
 		Mode:        GuidanceExplore,
 		Instruction: "No confirmed route to current_leg is available from here. Explore untried visible exits toward current_leg, avoid loops, and choose one offered option.",
@@ -191,6 +206,146 @@ func transientStayRecovered(v NavPolicyView, dir, dest string) bool {
 			continue
 		}
 		if ex.Stayed != 0 || ex.Attempts <= 0 || ex.Destination != dest {
+			return false
+		}
+		matches++
+	}
+	return matches == 1
+}
+
+// TentativeBacktrack lets a travel adapter phrase the same unverified hint
+// as Guide. Never restore a suggestion rejected by recovery or exit evidence.
+func TentativeBacktrack(v NavPolicyView) string {
+	if _, recoverFirst := recoveryGuidance(v.Observation); recoverFirst {
+		return ""
+	}
+	if _, routed := validatedFirstHop(v); routed {
+		return ""
+	}
+	dir, confirmed, ok := validatedBacktrackHop(v)
+	if !ok || confirmed {
+		return ""
+	}
+	return dir
+}
+
+func validatedBacktrackHop(v NavPolicyView) (string, bool, bool) {
+	room := v.Observation.RoomName
+	leg := v.CurrentLeg
+	if strings.TrimSpace(room) == "" || strings.TrimSpace(leg) == "" || room == leg {
+		return "", false, false
+	}
+	if v.ViewMode == ViewModeItinerary && len(v.Itinerary) > 0 && !itineraryMatchesCurrentLeg(v.Itinerary, leg) {
+		return "", false, false
+	}
+	if v.Memento == nil || v.Memento.Backtrack == nil {
+		return "", false, false
+	}
+	bt := v.Memento.Backtrack
+	dir := bt.Direction
+	dest := bt.Destination
+	if !isCanonicalDirection(dir) || strings.TrimSpace(dest) == "" {
+		return "", false, false
+	}
+	if !visibleExitSupportsHop(v.Observation.Exits, dir, dest) {
+		return "", false, false
+	}
+	if !slices.Contains(v.Options, NavMovePrefix+dir) {
+		return "", false, false
+	}
+	if bt.Confirmed {
+		if len(v.Memento.Exits) > 0 && !exitMemorySupportsHop(v.Memento.Exits, dir, dest) {
+			return "", false, false
+		}
+		switch historyConflict(v.History, room, dir, dest) {
+		case conflictMismatch:
+			return "", false, false
+		case conflictStayed:
+			if !transientStayRecovered(v, dir, dest) {
+				return "", false, false
+			}
+		}
+		return dir, true, true
+	}
+	if visibleExitHasAmbiguousSign(v.Observation.Exits, dir, dest) {
+		return "", false, false
+	}
+	if len(v.Memento.Exits) > 0 && !tentativeExitMemoryAllows(v.Memento.Exits, dir, dest) {
+		return "", false, false
+	}
+	untriedHere := len(v.Memento.Exits) > 0 && exitMemoryUntried(v.Memento.Exits, dir)
+	switch historyConflict(v.History, room, dir, dest) {
+	case conflictMismatch:
+		// When private-ID exit memory confirms this direction has zero attempts
+		// here, a prior moved entry in name-only history belongs to a different
+		// same-named room (matching Survey's untried-exit rule).
+		if !untriedHere {
+			return "", false, false
+		}
+	case conflictStayed:
+		if !transientStayRecoveredTentative(v, dir, dest) {
+			return "", false, false
+		}
+	}
+	return dir, false, true
+}
+
+func exitMemoryUntried(exits []ExitMemory, dir string) bool {
+	matches := 0
+	for _, ex := range exits {
+		if ex.Direction != dir {
+			continue
+		}
+		if ex.Attempts != 0 || ex.Stayed != 0 || ex.Destination != "" {
+			return false
+		}
+		matches++
+	}
+	return matches == 1
+}
+
+func tentativeExitMemoryAllows(exits []ExitMemory, dir, dest string) bool {
+	matches := 0
+	for _, ex := range exits {
+		if ex.Direction != dir {
+			continue
+		}
+		matches++
+		if ex.Stayed < 0 {
+			return false
+		}
+		if ex.Attempts == 0 {
+			if ex.Stayed != 0 || ex.Destination != "" {
+				return false
+			}
+			continue
+		}
+		if ex.Attempts <= ex.Stayed || ex.Destination != dest {
+			return false
+		}
+	}
+	return matches == 1
+}
+
+func transientStayRecoveredTentative(v NavPolicyView, dir, dest string) bool {
+	vit := v.Observation.Vitals
+	if vit == nil || v.Memento == nil || vit.MV < recoveredMinMV ||
+		strings.ToLower(strings.TrimSpace(vit.Position)) != "standing" {
+		return false
+	}
+	matches := 0
+	for _, ex := range v.Memento.Exits {
+		if ex.Direction != dir {
+			continue
+		}
+		if ex.Stayed != 0 {
+			return false
+		}
+		if ex.Attempts == 0 {
+			if ex.Destination != "" {
+				return false
+			}
+		} else if ex.Destination != dest {
 			return false
 		}
 		matches++

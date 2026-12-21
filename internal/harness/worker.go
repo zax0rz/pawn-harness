@@ -26,8 +26,10 @@ type ObjectiveWorkerConfig struct {
 	Memento bool
 	// Wayfinding enables Memento 2.1, including the base map.
 	Wayfinding bool
-	Adapter    NavAdapter
-	Policy     NavPolicy
+	// LocalIdentity opts in to populating opaque character-local room aliases.
+	LocalIdentity bool
+	Adapter       NavAdapter
+	Policy        NavPolicy
 	// ViewMode is ViewModeCurrentLeg (default) or ViewModeItinerary.
 	ViewMode string
 	// PolicyKind is recorded on every decision (see ObjectiveStepOptions.PolicyKind).
@@ -356,7 +358,7 @@ func (s *Service) drainObjectives(ctx context.Context, d *objectiveDrainer) (int
 		if !ok {
 			return steps, nil
 		}
-		res, err := s.ObjectiveStep(ctx, id, d.cfg.Adapter, d.cfg.Policy, ObjectiveStepOptions{Memento: d.cfg.Memento, Wayfinding: d.cfg.Wayfinding, ViewMode: d.cfg.ViewMode, PolicyKind: d.cfg.PolicyKind})
+		res, err := s.ObjectiveStep(ctx, id, d.cfg.Adapter, d.cfg.Policy, ObjectiveStepOptions{Memento: d.cfg.Memento, Wayfinding: d.cfg.Wayfinding, LocalIdentity: d.cfg.LocalIdentity, ViewMode: d.cfg.ViewMode, PolicyKind: d.cfg.PolicyKind})
 		if err != nil {
 			if ctx.Err() != nil {
 				return steps, SanitizeError(ctx.Err())

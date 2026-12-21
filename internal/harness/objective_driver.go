@@ -22,6 +22,9 @@ type ObjectiveStepOptions struct {
 	Memento bool
 	// Wayfinding enables Memento 2.1, including the base map.
 	Wayfinding bool
+	// LocalIdentity opts in to populating opaque character-local room aliases
+	// (MementoView.LocalRoom and ExitMemory.LocalDestination) by observation order.
+	LocalIdentity bool
 	// ViewMode is ViewModeCurrentLeg (default) or ViewModeItinerary.
 	ViewMode string
 	// LeaseTTL is the driver lease duration (default DefaultObjectiveLeaseTTL).
@@ -148,15 +151,17 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 			}
 			ev, isStale := applyObservation(row, obs, now)
 			if !isStale {
-				if opts.Memento || opts.Wayfinding {
+				if opts.Memento || opts.Wayfinding || opts.LocalIdentity {
 					if row.State.Map == nil {
 						row.State.Map = &travelMap{}
 					}
-					memory = row.State.Map.observe(obs, pending)
+					memory = row.State.Map.observeWithIdentity(obs, pending, opts.LocalIdentity)
 					if opts.Wayfinding && memory != nil {
 						memory.Minor = 1
 						if row.State.CurrentLeg < len(row.State.Legs) {
-							memory.Route = row.State.Map.route(obs.RoomID, row.State.Legs[row.State.CurrentLeg].Label)
+							goal := row.State.Legs[row.State.CurrentLeg].Label
+							memory.Route = row.State.Map.route(obs.RoomID, goal)
+							memory.Backtrack = row.State.Map.backtrack(obs, goal)
 						}
 					}
 				} else {
@@ -210,18 +215,14 @@ func (s *Service) ObjectiveStep(ctx context.Context, objectiveID string, adapter
 
 	// 4. Decide. The view is built only from persisted, player-visible state.
 	view := buildPolicyView(snap, viewMode)
-	if memory != nil {
-		copyView := *memory
-		copyView.Route = slices.Clone(memory.Route)
-		copyView.Exits = slices.Clone(memory.Exits)
-		copyView.Frontier = slices.Clone(memory.Frontier)
-		view.Memento = &copyView
-	}
+	view.Memento = cloneMementoView(memory)
+	policyView := view
+	policyView.Memento = cloneMementoView(memory)
 	var viewObsSeq uint64
 	if snap.LastObservation != nil {
 		viewObsSeq = snap.LastObservation.Seq
 	}
-	choice, perr := policy.Choose(ctx, view)
+	choice, perr := policy.Choose(ctx, policyView)
 	choice = strings.TrimSpace(choice)
 	viewRevision := snap.Revision
 	policyKind := opts.PolicyKind
@@ -531,6 +532,21 @@ func legsSupplied(v NavPolicyView) []string {
 func cloneObservation(o NavObservation) NavObservation {
 	o.Exits = slices.Clone(o.Exits)
 	return o
+}
+
+func cloneMementoView(m *MementoView) *MementoView {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	cp.Route = slices.Clone(m.Route)
+	if m.Backtrack != nil {
+		bt := *m.Backtrack
+		cp.Backtrack = &bt
+	}
+	cp.Exits = slices.Clone(m.Exits)
+	cp.Frontier = slices.Clone(m.Frontier)
+	return &cp
 }
 
 // RunObjective loops ObjectiveStep until the objective ends, pauses, exhausts,

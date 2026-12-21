@@ -31,8 +31,10 @@ func GuideTravel(d Directive, v harness.NavPolicyView) (Directive, harness.Guida
 	}
 	g := harness.Guide(v)
 	if d.Phase == ReturnHome && g.Mode == harness.GuidanceExplore {
-		g.Instruction = "Retrace your successful moves toward current_leg using history and visible exits. Skip failed moves. Do not assume exits are reversible."
-		if dir := homewardExit(v); dir != "" {
+		g.Instruction = "Retrace your successful moves toward current_leg using the observed map, history and visible exits. Skip failed moves. Do not assume exits are reversible."
+		if hint := harness.TentativeBacktrack(v); hint != "" {
+			g.Instruction += " The observed walk offers a guarded single reverse back toward the origin: move " + hint + " (unverified unless confirmed by landing; do not treat it as a confirmed reciprocal edge)."
+		} else if dir := homewardExit(v); dir != "" {
 			g.Instruction += " The visible exit back along your trail suggests move " + dir + "."
 		}
 		g.Instruction += " Choose one offered option."
