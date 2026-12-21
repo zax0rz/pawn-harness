@@ -44,13 +44,18 @@ type promptModelInvokerFunc func(context.Context, harness.ModelConfig, string, s
 
 // Session manages a single local Dark Pawns MCP child process and game connection.
 type Session struct {
+	cmdMu              sync.Mutex
 	mu                 sync.Mutex
 	closed             bool
 	shopUsed           bool
 	charName           string
 	lastSeq            uint64
+	lastHelpSeq        uint64
+	helpCommands       int
 	identity           identityState
 	beforeBuy          func() error
+	beforeHelp         func(command string) error
+	now                func() time.Time
 	preBuyEvidence     harness.DarkPawnsShopDecisionEvidence
 	closeOnce          sync.Once
 	closeErr           error
@@ -167,6 +172,7 @@ func newSession(caller toolCaller) *Session {
 		disconnectTimeout:  defaultDisconnectTimeout,
 		modelTimeout:       defaultModelTimeout,
 		waitMS:             defaultSendWaitMS,
+		now:                func() time.Time { return time.Now().UTC() },
 		loadModelConfig:    harness.LoadModelConfig,
 		invokeModel:        harness.InvokeLocalModel,
 		invokePromptModel:  harness.InvokeLocalModelWithPrompt,
@@ -524,14 +530,28 @@ func (s *Session) sendGameCommand(ctx context.Context, command string, res *Resu
 }
 
 func (s *Session) sendCommand(ctx context.Context, command string) (toolPayload, string, error) {
+	s.cmdMu.Lock()
+	defer s.cmdMu.Unlock()
+	payload, _, reason, err := s.sendCommandLocked(ctx, command, nil)
+	return payload, reason, err
+}
+
+// sendCommandLocked transmits one ordinary command while s.cmdMu is held and
+// returns the parsed payload alongside the after_seq cursor sent on the wire.
+// If onDispatch is non-nil, it is called under s.mu immediately before the
+// command is handed to the MCP caller (never when closed or identity-blocked).
+func (s *Session) sendCommandLocked(ctx context.Context, command string, onDispatch func()) (toolPayload, uint64, string, error) {
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.caller == nil {
 		s.mu.Unlock()
-		return toolPayload{}, ReasonSessionClosed, harness.UnavailableError("darkpawns session is closed")
+		return toolPayload{}, 0, ReasonSessionClosed, harness.UnavailableError("darkpawns session is closed")
 	}
 	if err := s.identity.gate(); err != nil {
 		s.mu.Unlock()
-		return toolPayload{}, ReasonIdentityMismatch, err
+		return toolPayload{}, 0, ReasonIdentityMismatch, err
+	}
+	if onDispatch != nil {
+		onDispatch()
 	}
 	prevSeq := s.lastSeq
 	caller := s.caller
@@ -547,26 +567,26 @@ func (s *Session) sendCommand(ctx context.Context, command string) (toolPayload,
 	cancel()
 	if err != nil {
 		if ctx.Err() != nil {
-			return toolPayload{}, ReasonContextCancelled, harness.UnavailableError("request cancelled")
+			return toolPayload{}, prevSeq, ReasonContextCancelled, harness.UnavailableError("request cancelled")
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return toolPayload{}, ReasonProtocolError, harness.UnavailableError("darkpawns command timed out")
+			return toolPayload{}, prevSeq, ReasonProtocolError, harness.UnavailableError("darkpawns command timed out")
 		}
-		return toolPayload{}, ReasonProtocolError, harness.UnavailableError("darkpawns command failed")
+		return toolPayload{}, prevSeq, ReasonProtocolError, harness.UnavailableError("darkpawns command failed")
 	}
 
 	payload, err := parseToolPayload(rawRes)
 	if err != nil {
-		return toolPayload{}, ReasonProtocolError, harness.UnavailableError("darkpawns protocol error")
+		return toolPayload{}, prevSeq, ReasonProtocolError, harness.UnavailableError("darkpawns protocol error")
 	}
 	if !payload.State.Connected {
-		return toolPayload{}, ReasonDisconnected, harness.UnavailableError("darkpawns session disconnected")
+		return toolPayload{}, prevSeq, ReasonDisconnected, harness.UnavailableError("darkpawns session disconnected")
 	}
 	if err := s.checkResponseIdentity(payload); err != nil {
-		return toolPayload{}, ReasonIdentityMismatch, err
+		return toolPayload{}, prevSeq, ReasonIdentityMismatch, err
 	}
 	if payload.Seq <= prevSeq {
-		return toolPayload{}, ReasonNonIncreasingSeq, harness.UnavailableError("darkpawns non-increasing sequence")
+		return toolPayload{}, prevSeq, ReasonNonIncreasingSeq, harness.UnavailableError("darkpawns non-increasing sequence")
 	}
 
 	s.mu.Lock()
@@ -574,12 +594,12 @@ func (s *Session) sendCommand(ctx context.Context, command string) (toolPayload,
 	s.mu.Unlock()
 
 	if !payload.PromptReceived {
-		return toolPayload{}, ReasonMissingPrompt, harness.UnavailableError("darkpawns prompt not received")
+		return toolPayload{}, prevSeq, ReasonMissingPrompt, harness.UnavailableError("darkpawns prompt not received")
 	}
 	if !payload.State.GMCPEnabled {
-		return toolPayload{}, ReasonGMCPDisabled, harness.UnavailableError("darkpawns gmcp is disabled")
+		return toolPayload{}, prevSeq, ReasonGMCPDisabled, harness.UnavailableError("darkpawns gmcp is disabled")
 	}
-	return payload, "", nil
+	return payload, prevSeq, "", nil
 }
 
 func applyPreSpendState(p toolPayload, res *Result, checkSameRoom bool, expectedRoom int) string {

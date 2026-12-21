@@ -79,3 +79,8 @@ Pawn is separate from Dark Pawns. The fixture and shared harness don't require t
 Start with [CONTRIBUTING.md](CONTRIBUTING.md). A small, repeatable example of a wrong choice, a correctly withheld action, or a supervisor intervention is often more useful than a polished success story.
 
 [MIT License](LICENSE).
+
+### Game manuals
+
+The [reference library pilot](docs/reference.md) lets an opted-in Go controller
+request a visible help topic and reuse it briefly in the same session.
