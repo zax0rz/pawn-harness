@@ -1,0 +1,89 @@
+# Missions (opt-in pilot)
+
+A mission asks one character to complete two goals in a fixed order and return to where it started: fill a water skin at a fountain and buy one loaf of bread (`water-bread`), or the same in the opposite order (`bread-water`). The mission store owns budgets, guards, verification and state. See [mission-store.md](mission-store.md). This page covers the client and worker interface.
+
+Missions are off by default. Nothing plays in the background. A client can assign, inspect and control a mission. Only a `pawn-worker` that the owner launches for a specific mission id sends game commands.
+
+## Enable
+
+| Variable | Meaning |
+| --- | --- |
+| `PAWN_MISSION=1` | Enables `mission.*` CLI operations, MCP tools and worker mission mode. Any other non-empty value is rejected. |
+| `PAWN_DB` | Required absolute path to the local SQLite file. Missions never fall back to a default location. Mission tables sit beside the harness tables in the same file. |
+
+When `PAWN_MISSION` is unset, `pawn mission.status` returns `unknown operation` and `pawn-mcp` lists no mission tools, as before.
+
+## Operations
+
+Every operation reads one JSON object and writes one JSON line, with the same exit codes as other `pawn` operations (0 ok, 2 invalid, 3 denied, 4 conflict, 5 unavailable). Unknown fields are rejected. The MCP tools use the same names and input schemas.
+
+| Operation | Input | Effect |
+| --- | --- | --- |
+| `mission.assign` | `world`, `character`, `goal`, `max_steps`, `max_spend`, `deadline` | Starts a mission. Never touches the game. |
+| `mission.status` | `id` | Persisted state, progress, limits and `cursor`. |
+| `mission.events` | `id`, `after`, optional `limit` (default 100, max 500), optional `wait_ms` (max 30000) | Events with `seq > after`, in order. With `wait_ms`, an empty page waits up to that long for the next event unless the mission is terminal. |
+| `mission.pause` | `id` | `active` → `paused`. The worker dispatches nothing while paused. |
+| `mission.resume` | `id` | `paused` → `active`, or hands back after `takeover`. Dispatches nothing itself. |
+| `mission.stop` | `id` | Ends the mission (`stopped`). |
+| `mission.takeover` | `id` | A human controls the character. No dispatch until `resume` or `stop`. |
+
+Assign rules: `world` and `character` are opaque printable identifiers of at most 128 bytes and the mission is bound to exactly that pair. `goal` is `water-bread` or `bread-water`. `max_steps` counts decisions (1–500). `max_spend` is in game coins (0–100000). `deadline` is an absolute RFC 3339 UTC time ending in `Z`, in the future and at most 7 days ahead.
+
+States: `active`, `paused`, `takeover` and `unknown` are open. `completed`, `stopped`, `exhausted` and `escalated` are terminal (`terminal: true`). `unknown` means a dispatched command's outcome could not be verified. The store will not dispatch again until a human takes over.
+
+### Cursor semantics
+
+`status.cursor` is the sequence number of the last recorded event. `mission.events` returns `next_cursor`, which is the `seq` of the last returned event, or the request's `after` when the page is empty. `more: true` means the page was cut at `limit` and further events already exist. A client that saves `next_cursor` can disconnect, reconnect from any process and continue with `after: next_cursor` without gaps or repeats. The response's `state` and `terminal` come from a status read taken before the page, so every event up to that state is in the feed. A client is done when `terminal` is true and `more` is false. An `after` greater than the mission's cursor is rejected as invalid, so a client with a mistaken cursor does not skip events later. Event kinds are `proposed`, `blocked`, `dispatch`, `observed`, `control` and `terminal`.
+
+### What clients never see
+
+Responses project observations to room name, exits, gold, bread, skin, a listed price and fountain visibility. They never include the private room key, raw game replies, prompts, model output, credentials or file paths. Text from the store is stripped of control and escape sequences, bounded to 160 characters and scrubbed of any room key the host knows. Store errors are reduced to their code and a sanitized message. `at_start` is derived by the host from the store's internal view (which keeps the private room key) and projected as a boolean on every observation in `mission.status` and `mission.events`; the key itself never reaches a client. Control responses do not carry it. Only the store's verified `completed` proves the goal; `at_start` is a convenience for supervisors.
+
+## Worker
+
+```sh
+PAWN_MISSION=1 PAWN_DB=/abs/pawn.db pawn-worker --mission ID --mission-world synthetic [--mission-layout town|loop] [--mission-policy oracle|memento] [--mission-steps N] [--mission-follow D] [--mission-pace D]
+PAWN_MISSION=1 PAWN_DB=/abs/pawn.db pawn-worker --mission ID --mission-world darkpawns [--mission-steps N] [--mission-follow D] [--mission-pace D]
+```
+
+The worker steps one mission until the mission is no longer `active`, `--mission-steps` store steps have run, it receives SIGINT/SIGTERM, or a step fails. With `--mission-follow D` (up to 24h) it stays attached while the mission is `paused`, `takeover` or `unknown`. It checks the store every 500 ms for at most `D` of idle time in total and dispatches nothing while waiting. After `resume` it continues. `--mission-pace D` (up to 1m) waits between steps and re-reads the state before the next one, so a pause takes effect without another dispatch. A step already in flight when a control verb arrives is completed and recorded by the store. It never retries a failed step. The store has already recorded the outcome, and the next invocation decides from fresh state. Stdout gets one JSON line: `{"status":{…},"step_calls":N,"exit":"not_active|step_limit|cancelled|step_error|no_progress"}`. Stderr gets one progress line per step. Exit codes match the CLI. Another worker holding the step lease exits 4 (conflict).
+
+Run it detached with your own process tool, for example `setsid -f pawn-worker … >log 2>&1`. Clients cannot start workers.
+
+### Synthetic world (offline, credential-free)
+
+`--mission-world synthetic` serves only missions whose `world` starts with `synthetic`, so fixture results can never be recorded against a real world. The generated towns `town` and `loop` have opaque per-mission room keys. `loop` reuses a room name to exercise same-name rooms. World state persists in the `missionhost_synth` table, so a restarted worker continues the same town. `missionhost_synth_log` records the world's own observation after every applied action, plus the initial one. Graders can compare it with the store's events without trusting either. The built-in policy is a deterministic fixture. It plans over public room names and exits of the known layout and supports both goal orders. It validates plumbing. It says nothing about model or memory quality.
+
+`--mission-policy memento` (synthetic only; the default is `oracle`) replaces the fixture with the real character-scoped mission memory policy (`harness.NewMissionPolicy`, [mission-memory.md](mission-memory.md)). Its memory lives in the same `PAWN_DB`. No model is called. An offline chooser receives only what a model would, the sanitized prompt JSON and the option strings. It takes the first move of a confirmed remembered route for the next unfinished ordered task when that move is offered. Otherwise it defers to the layout fixture. Any prompt that contains a private room key is refused. Stderr reports `mission_memento {"prompts":N,"memory_guided":G,"oracle_fallback":F,"leak_refusals":L}`, so `G/N` is the share of decisions taken from persisted memory alone. A second mission for the same world and character can follow routes learned by an earlier worker process. A different character starts with none. This exercises store, memory and policy together across processes. It does not measure model judgment.
+
+### Live Dark Pawns world (owner opt-in)
+
+`--mission-world darkpawns` plays the configured local character through the existing `darkpawns.Connect` session. It uses the scoped mission memory and Gemini Decision 2 through `internal/gemini.Decide`. Everything comes from the owner's environment. No client can set a path, credential, provider or scope.
+
+| Variable | Meaning |
+| --- | --- |
+| `PAWN_MISSION_LIVE=1` | Explicit consent to play. Without it the worker exits `denied` before any login. |
+| `PAWN_MISSION_WORLD` | Owner-bound opaque world id. Must not start with `synthetic`. |
+| `DP_CHAR_NAME`, `DP_CHAR_PASS`, `DP_HOST=127.0.0.1`, `DP_PORT`, `PAWN_DP_MCP` | Existing Dark Pawns session configuration ([darkpawns.md](darkpawns.md)). |
+| `PAWN_MISSION_MEMORY` | Optional absolute path for the character's mission memory. Defaults to `PAWN_DB`, where memory uses its own tables. |
+| `PAWN_GEMINI_API_KEY` | Decision key. |
+| `PAWN_MISSION_MODEL_CALLS` | Model calls per worker process, 1–200 (default 40). |
+
+Before connecting, the worker checks that the mission's `world` equals `PAWN_MISSION_WORLD` and `character` equals `DP_CHAR_NAME`. A mismatch exits `denied`. The live mode cannot be combined with `PAWN_OBJECTIVE_DP`, `PAWN_OBJECTIVE_WORLD` or `PAWN_DP_WORKER`. Before each model call the chooser checks the menu against the stable option grammar: `move <direction>`, `list`, `buy bread`, `fill skin fountain`, `help fill`, `help buy`, `look`, `wait`, `escalate` and `finish`. Any other option rejects the whole menu. It also bounds the prompt to 16 KiB and the call to 30 seconds and enforces the call budget. An answer outside the menu is an error and is not dispatched. The world also checks the logged-in character and refuses a purchase above the remaining coin budget, in addition to the store's guards. Stderr reports `mission_model_calls N` and `dp_mission_commands` with separate counts of game commands and verification probes ([mission-world.md](mission-world.md)).
+
+## Offline demo
+
+The cross-process acceptance test builds `pawn`, `pawn-mcp` and `pawn-worker`. In it the CLI assigns and exits. A worker process makes three steps. A fresh `pawn-mcp` process reads status and events and pauses. A worker launched while paused dispatches nothing. The CLI resumes. Another worker completes the mission. A second `pawn-mcp` process reattaches with the saved cursor and sees the pause, the resume and the terminal event. Both goal orders are covered. A second test races two workers on one mission and checks that exactly one purchase was dispatched. A third test runs one detached `--mission-follow` worker. MCP pauses it and the mission stays still. The CLI resumes it and the same process completes the mission. A fourth test checks that the synthetic worker refuses non-synthetic scopes and that the live worker refuses without consent or with a different owner-bound character, before any login.
+
+```sh
+go test -race -run Mission ./cmd/pawn-mcp
+```
+
+These tests need the mission store. A tree without it skips them with an explicit message.
+
+## Limitations
+
+- The synthetic `oracle` policy knows its layout. It does not measure memory or model behavior. The `memento` chooser follows memory routes literally. Its counts show that memory is recalled and scoped, not that a model would use it well. On the `loop` layout a memory-guided mission took more steps than the fixture.
+- A worker killed while it holds the step lease (for example SIGKILL mid-step) blocks other workers with `conflict` until the 2-minute lease expires. The store then reconciles from fresh observations and never repeats an unresolved purchase.
+- Workers run on explicit invocation only. There is no scheduler or supervisor that restarts a crashed worker. Run the worker again and the store reconciles from fresh observations.
+- Clients watch with `mission.events` and `wait_ms`, a bounded long poll that checks the store every 250 ms. There are no MCP push notifications.

@@ -23,6 +23,9 @@ func main() {
 }
 
 func run(args []string) int {
+	if isMissionInvocation(args) {
+		return runMission(args)
+	}
 	once := false
 	objectiveSteps := 0
 	for i := 0; i < len(args); i++ {

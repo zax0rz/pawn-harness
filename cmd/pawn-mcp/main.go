@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/mcpserver"
+	"github.com/zax0rz/pawn-harness/internal/missionhost"
 )
 
 func main() {
@@ -26,6 +27,16 @@ func run() int {
 	}()
 
 	server := mcpserver.New(svc, os.Stderr)
+	host, err := missionhost.OpenFromEnv(os.Getenv)
+	if err != nil {
+		he := harness.SanitizeError(err)
+		_, _ = fmt.Fprintf(os.Stderr, "pawn-mcp: %s: %s\n", he.Code, he.Message)
+		return harness.ExitCode(he)
+	}
+	if host != nil {
+		defer func() { _ = host.Close() }()
+		mcpserver.EnableMission(server, host)
+	}
 	if os.Getenv("PAWN_DP_MCP") != "" {
 		defer mcpserver.EnablePlay(server, os.Getenv("PAWN_DP_RUN"))()
 	}
