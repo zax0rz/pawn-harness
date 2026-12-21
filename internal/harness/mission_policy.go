@@ -319,7 +319,8 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 				st.ActiveGoal.BreadStep = req.Steps
 			}
 
-			fingerprint := missionStateFingerprint(req.Current)
+			// Use the same resolved identity as the map when the world omits private keys.
+			fingerprint := missionStateFingerprint(obs)
 			if req.Steps > 0 && fingerprint == st.LastFingerprint {
 				st.ConsecutiveUnchanged++
 			} else {
