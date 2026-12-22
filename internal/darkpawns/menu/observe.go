@@ -104,6 +104,16 @@ func FromSnapshot(snap replay.WireSnapshot, cfg options.Config) options.Menu {
 	}
 	lookedDir, seen, looked := lookedToward(snap.Command, snap.Text)
 	obs, doors := Observe(snap.State)
+	// A room too dark to see sends no Room.Info. A player still knows the way
+	// they came, and the exits command still lists the ways out. Like a door
+	// read from a look, either lasts until the next command.
+	if snap.State.Connected && snap.State.GMCPEnabled && !snap.State.Room.Known && !obs.Exits.Known {
+		if exits, ok := listedExits(snap.Command, snap.Text); ok {
+			obs.Exits = options.Known(exits)
+		} else if back, ok := wayBack(snap.Command, snap.Text); ok {
+			obs.Exits = options.Known([]string{back})
+		}
+	}
 	g := Grammar()
 	g.Verbs = append(g.Verbs, lookVerbs()...)
 	g.Verbs = append(g.Verbs, doorVerbs(doors)...)
