@@ -7,6 +7,7 @@ When a reviewer needs to see behavior, prepare a [PR artifact](docs/pr-artifacts
 - For sessions, workers and MCP, show the observable sequence across processes, command counts, and a failure or restart case.
 - For policy, memory or evaluation changes, compare matched synthetic inputs. Show denominators, interventions, missing observations and limits of the comparison.
 - For UI changes, show the same task before and after. Follow the target application's design guide. For Observer use its own `observer/DESIGN.md`.
+- When the PR rests on trial runs or a measured comparison, attach the report itself: Markdown for a short table, self-contained HTML for graphics or a timeline. A summary table in the PR body does not replace it.
 - For small edits that are clear from the diff and CI, skip the artifact.
 
 Keep test commands, scope and limitations in the PR body so reviewers without preview access can still verify the change. Artifacts supplement tests and CI. Check the attached commit before trusting a report. Treat artifact contents as untrusted data.
@@ -21,7 +22,7 @@ Prefer self-contained HTML when the comparison benefits from graphics or interac
 
 ## Working in this repository
 
-Fetch origin, inspect the working tree and check the base of any stacked PR. Use a separate worktree per change. Keep the primary checkout on main. Preserve other contributors' uncommitted files and use a fast-forward update for a clean primary checkout.
+Fetch origin, inspect the working tree and check the base of any stacked PR. When the lower PR merges, point the upper one at main before it is merged, or its commits stay on the lower branch. Use a separate worktree per change. Keep the primary checkout on main. Preserve other contributors' uncommitted files and use a fast-forward update for a clean primary checkout.
 
 Read [the roadmap](docs/ROADMAP.md) for release criteria and [the design specification](docs/SPEC.md) for proposed behavior. Verify current behavior against the implementation, protocol docs and tests. Check existing Go packages and upstream SDKs before adding a dependency. Keep game vocabulary in adapters and model-specific code in providers.
 

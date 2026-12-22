@@ -308,6 +308,10 @@ func guardReason(row *missionRow, choice string) string {
 		if !slices.ContainsFunc(cur.Exits, func(e Exit) bool { return e.Direction == dir }) {
 			return "no such exit"
 		}
+	case choice == OptRecall:
+		if !cur.Recall {
+			return "recall is not available"
+		}
 	case choice == OptBuy:
 		if row.Progress.Bought {
 			return "already purchased"
@@ -382,7 +386,7 @@ func intentKind(choice string) string {
 	switch {
 	case choice == OptBuy:
 		return intentBuy
-	case strings.HasPrefix(choice, MovePrefix):
+	case strings.HasPrefix(choice, MovePrefix), choice == OptRecall:
 		return intentMove
 	case choice == OptFill:
 		return intentFill

@@ -60,6 +60,7 @@ type statusSlot struct {
 	Seq         uint64
 	Gold        int
 	GoldPresent bool
+	Level       int // 0 when the game did not report one
 	// Name is the raw Char.Status "name" as reported. Only identity checks read
 	// it; it is never copied into observations, events or errors.
 	Name        string
@@ -347,6 +348,13 @@ func parseStatusSlot(state map[string]any) (statusSlot, error) {
 		}
 		out.Gold = gold
 		out.GoldPresent = true
+	}
+	if levelRaw, hasLevel := val["level"]; hasLevel && levelRaw != nil {
+		level, ok := parseNonNegInt(levelRaw)
+		if !ok {
+			return statusSlot{}, errProtocolData
+		}
+		out.Level = level
 	}
 	return out, nil
 }

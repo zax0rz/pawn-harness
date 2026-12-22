@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zax0rz/pawn-harness/internal/mission"
+	"github.com/zax0rz/pawn-harness/internal/mudletmap"
 )
 
 var missionTestOptions = []string{
@@ -283,6 +285,70 @@ func TestMissionPolicyRepeatedNamesTeleportAndRefusal(t *testing.T) {
 	for _, note := range pr.Memory.HistoricalNotes {
 		if strings.Contains(note, "Hidden Chamber") {
 			t.Fatalf("teleport created false memory: %v", note)
+		}
+	}
+}
+
+// A recall jumps across the map. It must not be remembered as a refused move or
+// as a path between the two rooms.
+func TestMissionPolicyRecallIsNotAPath(t *testing.T) {
+	var calls []capturedCall
+	p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{}, captureChoose(&calls, "recall"))
+	defer p.Close()
+	far := roomObs("rk-far", "Wall Road", 20, mission.Exit{Direction: "north"})
+	altar := roomObs("rk-altar", "Temple Altar", 20, mission.Exit{Direction: "south"})
+	menu := append(slices.Clone(missionTestOptions), "recall")
+	for i, step := range []struct {
+		cur  mission.Observation
+		hist []string
+	}{
+		{far, nil},
+		{altar, []string{"recall"}},
+		{altar, []string{"recall", "recall (no movement)"}},
+	} {
+		req := mission.Request{ID: "r1", Spec: testSpec("w", "Pippin", "bread-water"), Start: far, Current: step.cur, Steps: i, History: step.hist, Options: menu}
+		if _, err := p.Choose(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range calls {
+		if len(c.prompt.Refusals) != 0 {
+			t.Errorf("step %d: refusals %v", i, c.prompt.Refusals)
+		}
+		if i > 0 && len(c.prompt.Memory.RouteHome) != 0 {
+			t.Errorf("step %d: route home %v was never walked", i, c.prompt.Memory.RouteHome)
+		}
+	}
+}
+
+// Going in circles is when the game would tell a new player to recall.
+func TestMissionPolicySuggestsRecallWhenStuck(t *testing.T) {
+	stuck := roomObs("rk-far", "Wall Road", 20, mission.Exit{Direction: "north"})
+	for name, tc := range map[string]struct {
+		extra []string
+		last  string
+		want  bool
+	}{
+		"offered":          {[]string{"recall"}, "look", true},
+		"not offered":      {nil, "look", false},
+		"already recalled": {[]string{"recall"}, "recall (no movement)", false},
+	} {
+		var calls []capturedCall
+		p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{}, captureChoose(&calls, "look"))
+		hist := []string{}
+		for i := range 4 {
+			req := mission.Request{ID: "r1", Spec: testSpec("w", "Pippin", "bread-water"), Start: stuck, Current: stuck, Steps: i, History: slices.Clone(hist), Options: append(slices.Clone(missionTestOptions), tc.extra...)}
+			if _, err := p.Choose(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			hist = append(hist, tc.last)
+		}
+		p.Close()
+		if strings.Contains(calls[0].prompt.Pacing.Note, "recall") {
+			t.Errorf("%s: recall suggested before being stuck", name)
+		}
+		if got := strings.Contains(calls[3].prompt.Pacing.Note, "choose recall"); got != tc.want {
+			t.Errorf("%s: recall suggested = %v, want %v (%q)", name, got, tc.want, calls[3].prompt.Pacing.Note)
 		}
 	}
 }
@@ -656,5 +722,61 @@ func TestMissionPolicyShowsGuideAnswers(t *testing.T) {
 	}
 	if got := calls[0].prompt.GuideAnswers; !slices.Equal(got, []missionPromptHelp{{Step: 3, Question: "Stuck.", Answer: "Go south."}}) {
 		t.Fatalf("guide answers = %+v", got)
+	}
+}
+
+func TestMissionPolicyShowsGameMap(t *testing.T) {
+	var xml strings.Builder
+	xml.WriteString(`<map><rooms><room id="8004" area="1" title="Temple"><exit direction="south" target="8010"/></room>`)
+	// A long street, so the map has to be cut to fit the prompt.
+	for i := 8010; i < 8200; i++ {
+		fmt.Fprintf(&xml, `<room id="%d" area="1" title="Shop %s &lt;x&gt; %d"><exit direction="north" target="%d"/><exit direction="south" target="%d"/></room>`, i, strings.Repeat("y", 40), i-8009, i-1, i+1)
+	}
+	xml.WriteString(`<room id="8009" area="1" title="Alley"><exit direction="up" target="8004"/></room></rooms></map>`)
+	m, err := mudletmap.Parse(strings.NewReader(xml.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := roomObs("", "Temple", 20, mission.Exit{Direction: "south", Name: "Street"})
+	here := roomObs("", "Street", 20, mission.Exit{Direction: "north", Name: "Alley"})
+	at := func(room string) func(context.Context) (mudletmap.View, bool) {
+		return func(context.Context) (mudletmap.View, bool) { return m.From(room, "8004") }
+	}
+	choose := func(look func(context.Context) (mudletmap.View, bool)) (missionPrompt, string) {
+		var calls []capturedCall
+		p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{GameMap: look}, captureChoose(&calls, "look"))
+		req := mission.Request{ID: "run-1", Spec: testSpec("w1", "Alice", "water-bread"), Start: home, Current: here, Options: missionTestOptions}
+		if _, err := p.Choose(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(calls[0].prompt)
+		return calls[0].prompt, string(raw)
+	}
+
+	p, raw := choose(at("8010"))
+	g := p.GameMap
+	if g == nil || g.StartRoom == nil || *g.StartRoom != (mudletmap.Route{Moves: 2, First: "north"}) {
+		t.Fatalf("game map = %+v", g)
+	}
+	if len(g.Exits) != 2 || g.Exits[0] != (missionPromptExit{Direction: "north", Sign: "Alley"}) {
+		t.Fatalf("exits = %+v", g.Exits)
+	}
+	if len(g.Places) < 20 || len(g.Places) > 150 || g.Places[0].Moves != 1 || !slices.IsSortedFunc(g.Places, func(a, b mudletmap.Place) int { return a.Moves - b.Moves }) {
+		t.Fatalf("%d places, first %+v", len(g.Places), g.Places[0])
+	}
+	if b, _ := json.Marshal(g.Places); len(b) > maxMissionMapBytes+2 {
+		t.Fatalf("places take %d bytes", len(b))
+	}
+	if strings.Contains(g.Places[0].Name, "<") || strings.Contains(raw, "8010") || strings.Contains(raw, "8004") {
+		t.Fatal("prompt carries markup or a room number")
+	}
+	if !strings.Contains(p.Rules, "game_map") {
+		t.Fatal("rules do not explain the map")
+	}
+
+	for name, look := range map[string]func(context.Context) (mudletmap.View, bool){"no map": nil, "room not on the map": at("9999")} {
+		if p, raw := choose(look); p.GameMap != nil || strings.Contains(raw, "game_map") {
+			t.Errorf("%s: prompt mentions a map", name)
+		}
 	}
 }

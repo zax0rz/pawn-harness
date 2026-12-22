@@ -14,6 +14,7 @@ import (
 	"github.com/zax0rz/pawn-harness/internal/gemini"
 	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/mission"
+	"github.com/zax0rz/pawn-harness/internal/mudletmap"
 )
 
 // Live worker configuration. Every value comes from the owner's environment; clients
@@ -23,6 +24,7 @@ const (
 	EnvLiveWorld     = "PAWN_MISSION_WORLD"       // owner-bound opaque world id
 	EnvLiveMemory    = "PAWN_MISSION_MEMORY"      // optional absolute memory path; defaults to PAWN_DB
 	EnvLiveCalls     = "PAWN_MISSION_MODEL_CALLS" // max model calls per worker process
+	EnvLiveMap       = "PAWN_MISSION_MAP"         // optional Mudlet XML map: absolute path, https or loopback http URL
 	EnvLiveCharacter = "DP_CHAR_NAME"             // existing Dark Pawns login name
 
 	defaultLiveCalls = 40
@@ -45,6 +47,7 @@ type LiveConfig struct {
 	MemoryPath string
 	APIKey     string
 	MaxCalls   int
+	Map        string // empty means play without the game's map
 }
 
 // LiveConfigFromEnv validates the live worker environment without connecting.
@@ -58,6 +61,7 @@ func LiveConfigFromEnv(getenv func(string) string) (LiveConfig, error) {
 		MemoryPath: strings.TrimSpace(getenv(EnvLiveMemory)),
 		APIKey:     strings.TrimSpace(getenv(harness.EnvGeminiKey)),
 		MaxCalls:   defaultLiveCalls,
+		Map:        strings.TrimSpace(getenv(EnvLiveMap)),
 	}
 	if !validScope(cfg.World) {
 		return LiveConfig{}, harness.InvalidError("PAWN_MISSION_WORLD must name the owner-bound world")
@@ -86,6 +90,9 @@ func LiveConfigFromEnv(getenv func(string) string) (LiveConfig, error) {
 		}
 		cfg.MaxCalls = n
 	}
+	if cfg.Map != "" && (hasControl(cfg.Map) || mudletmap.CheckSource(cfg.Map) != nil) {
+		return LiveConfig{}, harness.InvalidError("PAWN_MISSION_MAP must be an absolute path, an https URL or a loopback http URL")
+	}
 	return cfg, nil
 }
 
@@ -102,7 +109,7 @@ var moveOption = regexp.MustCompile(`^move [a-z]{1,12}$`)
 
 var fixedOptions = map[string]bool{
 	"list": true, "buy bread": true, "fill skin fountain": true, "help fill": true, "help buy": true,
-	"look": true, "wait": true, "ask for help": true, "escalate": true, "finish": true,
+	"look": true, "wait": true, "recall": true, "ask for help": true, "escalate": true, "finish": true,
 }
 
 // AllowedOption reports whether s is in the stable mission menu grammar.
@@ -110,11 +117,13 @@ func AllowedOption(s string) bool { return fixedOptions[s] || moveOption.MatchSt
 
 // OptionDescription is what the model reads beside an option. Asking and giving
 // up need one, because their names alone do not say which of them ends the
-// errand.
+// errand. A new player learns what recall does from the game's "help newbie".
 func OptionDescription(option string) string {
 	switch option {
 	case mission.OptAsk:
 		return "ask for help: wait here while someone who knows the way answers, then carry on"
+	case mission.OptRecall:
+		return "recall: if you are lost, this puts you back in the temple at once"
 	case mission.OptEscalate:
 		return "escalate: give up, the errand ends unfinished"
 	}

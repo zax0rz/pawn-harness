@@ -56,6 +56,7 @@ Every `Observe(ctx)` verifies live game state through the real MCP `Session` and
 | `"buy bread"` | Fails closed if already bought, uncertain from a prior lost reply, missing a fresh unexpired same-room quote, or above `WithMissionMaxSpend`. Re-probes fresh `look` (same room), `inventory` (`BreadCount == 0`), and `score` (`Gold >= Price`), re-checks expiry and `beforeBuy` hooks, invalidates the quote and sets a sticky uncertain-buy lock **before** sending `"buy bread"` once, verifies an exact line-anchored receipt (`You now have a loaf of bread.`), and re-observes to verify exact `Bread == 1` and `Gold == GoldBefore - Price`. Never retries on lost reply or failed verification. |
 | `"fill skin fountain"` | Sends `"fill skin fountain"` once, then re-observes (`look in skin` independently verifies whether the skin is `"full"` or still `"empty"`). |
 | `"help fill"`, `"help buy"` | Consults character-scoped `Session.Manual` (`internal/reference`, allowlisted to `fill` and `buy`). Serves cached hits with zero wire commands and misses via single GMCP `Help.Topic` `ReadHelp`, preserving an active quote without extending its TTL. |
+| `"recall"` | Sends `"recall"` once, clears any quote, then re-observes. Offered only while the game reports a level from 1 to 5. |
 | `"look"` | Runs a fresh verified `Observe` and preserves the sanitized visible room text as `Reply`. |
 | `"wait"` | Bounded no-op (no sleeping): runs a fresh verified `Observe` and sets `Reply` to `"waited"`. |
 

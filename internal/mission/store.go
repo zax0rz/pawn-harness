@@ -60,6 +60,7 @@ const (
 	OptHelpBuy  = "help buy"
 	OptLook     = "look"
 	OptWait     = "wait"
+	OptRecall   = "recall"
 	OptAsk      = "ask for help"
 	OptEscalate = "escalate"
 	OptFinish   = "finish"
@@ -923,6 +924,9 @@ func optionsFor(o *Observation, mayAsk bool) []string {
 		}
 	}
 	opts = append(opts, OptList, OptBuy, OptFill, OptHelpFill, OptHelpBuy, OptLook, OptWait)
+	if o != nil && o.Recall {
+		opts = append(opts, OptRecall)
+	}
 	if mayAsk {
 		opts = append(opts, OptAsk)
 	}

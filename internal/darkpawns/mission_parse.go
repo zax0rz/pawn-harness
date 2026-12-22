@@ -34,6 +34,7 @@ const (
 	actionHelp
 	actionLook
 	actionWait
+	actionRecall
 )
 
 type parsedMissionAction struct {
@@ -63,6 +64,8 @@ func parseMissionAction(action string) (parsedMissionAction, error) {
 		return parsedMissionAction{kind: actionLook}, nil
 	case "wait":
 		return parsedMissionAction{kind: actionWait}, nil
+	case "recall":
+		return parsedMissionAction{kind: actionRecall}, nil
 	}
 	if dir, ok := strings.CutPrefix(action, "move "); ok {
 		switch dir {
