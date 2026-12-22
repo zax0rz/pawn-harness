@@ -21,7 +21,9 @@ type Observation struct {
 	Skin          string
 	Price         int
 	Fountain      bool
-	Reply         string
+	// Recall is true when the game would let this character recall now.
+	Recall bool
+	Reply  string
 }
 type Request struct {
 	ID             string

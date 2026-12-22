@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/zax0rz/pawn-harness/internal/darkpawns/menu"
 	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/mission"
 )
@@ -29,11 +30,13 @@ type MissionCommandCounts struct {
 	Buy   int `json:"buy"`
 	Fill  int `json:"fill"`
 	Help  int `json:"help"`
+	// Recall counts the new player's way back to the temple.
+	Recall int `json:"recall"`
 }
 
 // Total returns the total number of policy-driven game action commands sent.
 func (c MissionCommandCounts) Total() int {
-	return c.Moves + c.List + c.Buy + c.Fill + c.Help
+	return c.Moves + c.List + c.Buy + c.Fill + c.Help + c.Recall
 }
 
 // MissionProbeCounts tracks read-only observation and pre-buy guard probes sent
@@ -419,6 +422,8 @@ func (w *MissionWorld) Act(ctx context.Context, action string) (mission.Observat
 		return w.actLookLocked(ctx)
 	case actionWait:
 		return w.actWaitLocked(ctx)
+	case actionRecall:
+		return w.actRecallLocked(ctx)
 	default:
 		return mission.Observation{}, harness.InvalidError("unsupported mission action")
 	}
@@ -453,6 +458,27 @@ func (w *MissionWorld) actMoveLocked(ctx context.Context, action, dir string) (m
 	reply := sanitizeMissionReply(rawMoveReply)
 	if reply == "" {
 		reply = "Moved " + dir + " to " + obs.Room
+	}
+	w.lastReply = reply
+	obs.Reply = reply
+	return obs, nil
+}
+
+// actRecallLocked sends recall once. The room observed afterwards shows whether
+// it worked: the game says nothing but the new room.
+func (w *MissionWorld) actRecallLocked(ctx context.Context) (mission.Observation, error) {
+	w.quote = priceQuote{}
+	payload, err := w.sendWorldCommandLocked(ctx, "recall", &w.counts.Commands.Recall)
+	if err != nil {
+		return mission.Observation{}, err
+	}
+	obs, _, err := w.observeLocked(ctx)
+	if err != nil {
+		return mission.Observation{}, err
+	}
+	reply := sanitizeMissionReply(payload.Text)
+	if reply == "" {
+		reply = "Recalled to " + obs.Room
 	}
 	w.lastReply = reply
 	obs.Reply = reply
@@ -829,6 +855,7 @@ func (w *MissionWorld) observeLocked(ctx context.Context) (mission.Observation, 
 		Skin:     skin,
 		Price:    price,
 		Fountain: fountain,
+		Recall:   menu.CanRecall(st.Level),
 		Reply:    w.lastReply,
 	}
 	return obs, lookTap.payload.Text, nil

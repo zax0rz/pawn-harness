@@ -156,7 +156,11 @@ func (e *Engine) Step(ctx context.Context, id string, w mission.World, p mission
 	for _, x := range obs.Exits {
 		opts = append(opts, "move "+x.Direction)
 	}
-	opts = append(opts, "list", "buy bread", "fill skin fountain", "help fill", "help buy", "look", "wait", "ask for help", "escalate", "finish")
+	opts = append(opts, "list", "buy bread", "fill skin fountain", "help fill", "help buy", "look", "wait")
+	if obs.Recall {
+		opts = append(opts, "recall")
+	}
+	opts = append(opts, "ask for help", "escalate", "finish")
 	req := mission.Request{ID: id, Spec: m.st.Spec, Start: m.st.Start, Current: obs, Steps: m.st.Steps, Spent: m.st.Spent, Help: m.st.Help, Options: opts, History: append([]string(nil), m.history...)}
 	// Like the store, stay readable while the policy decides.
 	e.mu.Unlock()

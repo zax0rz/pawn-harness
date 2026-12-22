@@ -116,6 +116,9 @@ func FromSnapshot(snap replay.WireSnapshot, cfg options.Config) options.Menu {
 	}
 	g := Grammar()
 	g.Verbs = append(g.Verbs, lookVerbs()...)
+	if st := snap.State.Status; st.Known && st.Fresh && st.Value != nil && CanRecall(st.Value.Level) {
+		g.Verbs = append(g.Verbs, recallVerb)
+	}
 	g.Verbs = append(g.Verbs, doorVerbs(doors)...)
 	if looked {
 		g.Verbs = append(g.Verbs, readDoorVerbs(lookedDir, seen, obs, doors)...)

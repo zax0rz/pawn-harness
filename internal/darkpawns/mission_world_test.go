@@ -64,6 +64,7 @@ type missionFakeMCP struct {
 	buyNoGoldDelta  bool
 	buyNoBreadDelta bool
 
+	level         int // omitted from the status when 0
 	failNextCmd   string
 	failNextErr   error
 	dropPromptCmd string
@@ -254,6 +255,13 @@ func (f *missionFakeMCP) CallTool(ctx context.Context, name string, args map[str
 		} else {
 			text = "You don't see a fountain here.\n"
 		}
+	case cmd == "recall":
+		if f.level > 5 {
+			text = "This command is not available for someone of your experience!\n"
+		} else {
+			f.pos = 3001
+			text = "At the Temple Altar\n"
+		}
 	case strings.HasPrefix(cmd, "help "):
 		topic := strings.TrimPrefix(cmd, "help ")
 		if body, ok := f.helpText[topic]; ok {
@@ -301,6 +309,9 @@ func (f *missionFakeMCP) CallTool(ctx context.Context, name string, args map[str
 	}
 
 	statusVal := map[string]any{"name": f.charName}
+	if f.level > 0 {
+		statusVal["level"] = json.Number(strconv.Itoa(f.level))
+	}
 	if !f.hideGold {
 		statusVal["gold"] = json.Number(strconv.Itoa(f.gold))
 	}
@@ -1464,6 +1475,34 @@ func TestMissionWorldLiveListWithoutFreshRoomInfo(t *testing.T) {
 		}
 		if obs.Price != 0 || obs.RoomKey != "3005" {
 			t.Fatalf("expected quote dropped (price 0) after room change, got %+v", obs)
+		}
+	})
+}
+
+func TestMissionWorldRecall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for level, want := range map[int]bool{0: false, 1: true, 5: true, 6: false} {
+			f := newMissionFakeMCP()
+			f.pos, f.level = 3009, level
+			obs, err := NewMissionWorld(newMissionTestSession(f)).Observe(t.Context())
+			if err != nil || obs.Recall != want {
+				t.Errorf("level %d: recall offered = %v (%v), want %v", level, obs.Recall, err, want)
+			}
+		}
+
+		f := newMissionFakeMCP()
+		f.pos, f.level = 3009, 1
+		w := NewMissionWorld(newMissionTestSession(f))
+		if obs, err := w.Act(t.Context(), "list"); err != nil || obs.Price != 3 {
+			t.Fatalf("list = %+v, %v", obs, err)
+		}
+		obs, err := w.Act(t.Context(), "recall")
+		if err != nil || obs.RoomKey != "3001" || obs.Price != 0 {
+			t.Fatalf("recall = %+v, %v", obs, err)
+		}
+		counts := w.(*MissionWorld).Counts()
+		if f.countCmd("recall") != 1 || counts.Commands.Recall != 1 || counts.Commands.Total()+counts.Probes.Total() != f.wireCount() {
+			t.Fatalf("counts = %+v, wire %d", counts, f.wireCount())
 		}
 	})
 }

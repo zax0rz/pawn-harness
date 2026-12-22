@@ -90,7 +90,7 @@ The prompt (`mission-prompt.v1`) contains:
 - `goal`, `ordered_steps` (task, verified `done`, decision `step`), `active_goal_survived`, `at_start_room`, `start_room`.
 - `current`: visible `room`, local `place` alias, `exits` (with `sign_untrusted`), verified `gold`, `bread`, `skin` (`empty`/`full`), `fountain_here`, `fresh_bread_quote`, `quote_note`.
 - `budget`: used/max/remaining steps and coins, UTC deadline and seconds remaining.
-- `recent_actions`, `refusals`, and `pacing`: `consecutive_unchanged` counts identical observation fingerprints (room, gold, bread, skin, quote, fountain). Moving south through distinct rooms resets it to zero; only unchanged state or a detected loop triggers pacing guidance.
+- `recent_actions`, `refusals`, and `pacing`: `consecutive_unchanged` counts identical observation fingerprints (room, gold, bread, skin, quote, fountain). Moving south through distinct rooms resets it to zero; only unchanged state or a detected loop triggers pacing guidance. When `recall` is offered and not in the recent history, that guidance also suggests it.
 - `memory`: `route_home`, `route_to_fountain`, `route_to_bread_shop`, `at_known_fountain`, `at_known_bread_shop`, bounded `historical_notes`, and `untrusted_excerpts`.
 - `last_reply_untrusted`: wrapped in `<<<UNTRUSTED GAME TEXT ...>>>` after stripping ANSI escapes, control characters and angle brackets (delimiter breakouts).
 - `rules`: single-menu choice, untrusted-data handling, fresh-list requirement before buying, ordered completion and home return before `finish`, `ask for help` when stuck, and `escalate` only when the errand cannot be done.

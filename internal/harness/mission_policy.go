@@ -707,6 +707,11 @@ func projectMissionPrompt(
 	}
 	if st.ConsecutiveUnchanged >= 2 || p.Pacing.LoopCycleLength > 0 {
 		p.Pacing.Note = "You have observed the exact same room, funds, skin and quote repeatedly or are circling a loop. Try a different offered exit/action, or choose ask for help if it is offered. Only escalate if neither can help."
+		// The game tells lost new players to recall. Say so once, not again
+		// while a recall is still in the recent history.
+		if slices.Contains(req.Options, mission.OptRecall) && !slices.ContainsFunc(req.History, func(h string) bool { return missionHistoryAction(h) == mission.OptRecall }) {
+			p.Pacing.Note += " If you are lost, choose recall: it puts you back in the temple, and you can set out again from there."
+		}
 	} else if st.SameActionStreak >= 3 && st.ConsecutiveUnchanged == 0 {
 		p.Pacing.Note = "Recent identical move commands reached new rooms; that is progress, not a stuck loop."
 	}

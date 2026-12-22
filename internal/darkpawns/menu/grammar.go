@@ -642,6 +642,25 @@ func Grammar() options.Grammar {
 	}
 }
 
+// maxRecallLevel is the last level at which the game lets a character recall.
+const maxRecallLevel = 5
+
+// CanRecall reports whether a character of this level may use recall, which
+// takes a new player back to the temple. An unknown level is 0.
+func CanRecall(level int) bool { return level >= 1 && level <= maxRecallLevel }
+
+// recallVerb is learned from "help newbie" ("If you get lost, use the RECALL
+// command to put you back in the temple") and "help recall". The game refuses
+// it in a fight, and above level 5 ("This command is not available for someone
+// of your experience!").
+var recallVerb = options.Verb{
+	Command:          "recall",
+	Description:      "recall to the temple",
+	Target:           options.TargetNone,
+	RequiredPostures: posRestingOrAbove,
+	Combat:           options.CombatForbidden,
+}
+
 // lookVerbs offers a look in each of the six directions, from "help look"
 // ("look <direction>"). The game hides closed doors from the exit list and
 // names them to a player who looks that way. All six are always offered, so

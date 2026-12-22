@@ -289,6 +289,70 @@ func TestMissionPolicyRepeatedNamesTeleportAndRefusal(t *testing.T) {
 	}
 }
 
+// A recall jumps across the map. It must not be remembered as a refused move or
+// as a path between the two rooms.
+func TestMissionPolicyRecallIsNotAPath(t *testing.T) {
+	var calls []capturedCall
+	p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{}, captureChoose(&calls, "recall"))
+	defer p.Close()
+	far := roomObs("rk-far", "Wall Road", 20, mission.Exit{Direction: "north"})
+	altar := roomObs("rk-altar", "Temple Altar", 20, mission.Exit{Direction: "south"})
+	menu := append(slices.Clone(missionTestOptions), "recall")
+	for i, step := range []struct {
+		cur  mission.Observation
+		hist []string
+	}{
+		{far, nil},
+		{altar, []string{"recall"}},
+		{altar, []string{"recall", "recall (no movement)"}},
+	} {
+		req := mission.Request{ID: "r1", Spec: testSpec("w", "Pippin", "bread-water"), Start: far, Current: step.cur, Steps: i, History: step.hist, Options: menu}
+		if _, err := p.Choose(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range calls {
+		if len(c.prompt.Refusals) != 0 {
+			t.Errorf("step %d: refusals %v", i, c.prompt.Refusals)
+		}
+		if i > 0 && len(c.prompt.Memory.RouteHome) != 0 {
+			t.Errorf("step %d: route home %v was never walked", i, c.prompt.Memory.RouteHome)
+		}
+	}
+}
+
+// Going in circles is when the game would tell a new player to recall.
+func TestMissionPolicySuggestsRecallWhenStuck(t *testing.T) {
+	stuck := roomObs("rk-far", "Wall Road", 20, mission.Exit{Direction: "north"})
+	for name, tc := range map[string]struct {
+		extra []string
+		last  string
+		want  bool
+	}{
+		"offered":          {[]string{"recall"}, "look", true},
+		"not offered":      {nil, "look", false},
+		"already recalled": {[]string{"recall"}, "recall (no movement)", false},
+	} {
+		var calls []capturedCall
+		p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{}, captureChoose(&calls, "look"))
+		hist := []string{}
+		for i := range 4 {
+			req := mission.Request{ID: "r1", Spec: testSpec("w", "Pippin", "bread-water"), Start: stuck, Current: stuck, Steps: i, History: slices.Clone(hist), Options: append(slices.Clone(missionTestOptions), tc.extra...)}
+			if _, err := p.Choose(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			hist = append(hist, tc.last)
+		}
+		p.Close()
+		if strings.Contains(calls[0].prompt.Pacing.Note, "recall") {
+			t.Errorf("%s: recall suggested before being stuck", name)
+		}
+		if got := strings.Contains(calls[3].prompt.Pacing.Note, "choose recall"); got != tc.want {
+			t.Errorf("%s: recall suggested = %v, want %v (%q)", name, got, tc.want, calls[3].prompt.Pacing.Note)
+		}
+	}
+}
+
 func TestMissionPolicyDecayChangedPricesAndActiveGoal(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mem.db")
 	ctx := t.Context()
