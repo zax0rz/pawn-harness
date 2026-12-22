@@ -93,25 +93,27 @@ func (s State) command(p Proposal) (State, string, string) {
 		case ActionKill:
 			return s, ReasonAlreadyFighting, ""
 		case ActionFlee:
-			return s, ReasonFleeNotRequired, ""
+			if !s.cfg.allowEarlyFlee {
+				return s, ReasonFleeNotRequired, ""
+			}
+			s.EarlyFlees++
+			s = s.toEscape()
+			return s.flee()
 		}
 		return s, ReasonFighting, ""
 	case PhaseEscape:
 		if p.Action != ActionFlee {
 			return s, s.escapeHold(), ""
 		}
-		// MaxFleeAttempts is enforced by the observation rule: the snapshot
-		// that shows the last approved flee failed halts the pilot, so this
-		// count never exceeds the maximum here.
-		s.FleeAttempts++
-		s.fleeOutstanding = true
-		s.roomAtFlee = s.view.room
-		return s, "", "flee"
+		return s.flee()
 	case PhaseRecover:
 		switch p.Action {
 		case ActionKill:
 			if s.recovered() {
 				return s, ReasonPostureNotStanding, ""
+			}
+			if s.tired() {
+				return s, ReasonTooExhausted, ""
 			}
 			return s, ReasonRecovering, ""
 		case ActionFlee:
@@ -135,6 +137,16 @@ func (s State) command(p Proposal) (State, string, string) {
 		}
 	}
 	return s, ReasonUnnecessaryAction, ""
+}
+
+// flee records one approved flee. MaxFleeAttempts is enforced by the
+// observation rule: the snapshot that shows the last approved flee failed
+// halts the pilot, so the count never exceeds the maximum here.
+func (s State) flee() (State, string, string) {
+	s.FleeAttempts++
+	s.fleeOutstanding = true
+	s.roomAtFlee = s.view.room
+	return s, "", "flee"
 }
 
 // kill approves engaging one visible, allow-listed, unoccupied mob while

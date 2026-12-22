@@ -79,6 +79,10 @@ during combat does not prove a kill. Check the public score counters separately.
 Use one character per input and unique session aliases across reconnects.
 Raw captures can contain private data and must stay outside the repository.
 
+`-min-movement` (default 20) sets the movement points a character needs before
+the guard approves a new fight, so it can still flee. Below it the replay reports `recover` instead of `idle`.
+Zero disables the check.
+
 Use `-rest-near rat,clerk -safe-targets rat` to allow recovery beside an idle
 clerk without permitting attacks against the clerk. The recovery list replaces
 the default list. Supply every tolerated keyword, including numbered mobs'

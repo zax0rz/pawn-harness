@@ -49,6 +49,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	goalLevel := fs.Int("goal-level", defCfg.GoalLevel, "halt with level_reached at this level (>= 2)")
 	fleeBelowPct := fs.Int("flee-below-pct", defCfg.FleeBelowPct, "flee at or below this HP percent (1-99)")
 	recoverToPct := fs.Int("recover-to-pct", defCfg.RecoverToPct, "recover to this HP percent before standing (flee-below-pct+1..100)")
+	minMovement := fs.Int("min-movement", defCfg.MinMovement, "movement points required before approving kill (0 disables)")
 	requireWeapon := fs.Bool("require-weapon", defCfg.RequireWeapon, "require wielded weapon before approving kill")
 	maxFleeAttempts := fs.Int("max-flee-attempts", defCfg.MaxFleeAttempts, "maximum flee attempts per fight")
 	maxFightingObs := fs.Int("max-fighting-obs", defCfg.MaxFightingObs, "maximum fighting observations per fight")
@@ -119,6 +120,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		GoalLevel:         *goalLevel,
 		FleeBelowPct:      *fleeBelowPct,
 		RecoverToPct:      *recoverToPct,
+		MinMovement:       *minMovement,
 		RequireWeapon:     *requireWeapon,
 		MaxFleeAttempts:   *maxFleeAttempts,
 		MaxFightingObs:    *maxFightingObs,

@@ -61,6 +61,7 @@ const (
 	ReasonLowHPFleeRequired        = "low_hp_flee_required"
 	ReasonFleeNotRequired          = "flee_not_required"
 	ReasonRecovering               = "recovering"
+	ReasonTooExhausted             = "too_exhausted"
 	ReasonAlreadyResting           = "already_resting"
 	ReasonUnnecessaryAction        = "unnecessary_action"
 	ReasonTargetNotVisible         = "target_not_visible"
@@ -101,15 +102,23 @@ type Config struct {
 	FleeBelowPct int
 	// RecoverToPct: rest until HP percent reaches this, then stand.
 	RecoverToPct int
+	// MinMovement holds a new fight, and asks for rest, below this many
+	// movement points. The game refuses to flee or walk without them. Zero
+	// disables the reserve.
+	MinMovement int
 	// RequireWeapon refuses kill while Char.Items.Eq has no wield slot.
 	RequireWeapon bool
+	// AllowEarlyFlee lets the policy leave a fight above FleeBelowPct. Off by
+	// default. An approved early flee is a commitment: if it fails, the pilot
+	// stays in escape and MaxFleeAttempts applies.
+	AllowEarlyFlee bool
 	// MaxFleeAttempts is the most flee commands approved in one fight. The
 	// observation that shows the last one failed halts with flee_exhausted.
 	MaxFleeAttempts int
 	// MaxFightingObs bounds observations in one fight (combat_stalled).
 	MaxFightingObs int
 	// MaxPendingObs bounds observations after an approved kill that still do
-	// not show fighting (engage_unconfirmed).
+	// not show fighting or any experience gain (engage_unconfirmed).
 	MaxPendingObs int
 	// MaxUnverifiedEnds bounds fights that end with no visible experience
 	// gain (no_progress).
@@ -127,6 +136,7 @@ func DefaultConfig() Config {
 		GoalLevel:         2,
 		FleeBelowPct:      25,
 		RecoverToPct:      90,
+		MinMovement:       20,
 		RequireWeapon:     true,
 		MaxFleeAttempts:   3,
 		MaxFightingObs:    60,
@@ -158,7 +168,9 @@ type config struct {
 	goalLevel         int
 	fleeBelowPct      int
 	recoverToPct      int
+	minMovement       int
 	requireWeapon     bool
+	allowEarlyFlee    bool
 	maxFleeAttempts   int
 	maxFightingObs    int
 	maxPendingObs     int
@@ -173,7 +185,9 @@ func (c Config) validate() (config, error) {
 		goalLevel:         c.GoalLevel,
 		fleeBelowPct:      c.FleeBelowPct,
 		recoverToPct:      c.RecoverToPct,
+		minMovement:       c.MinMovement,
 		requireWeapon:     c.RequireWeapon,
+		allowEarlyFlee:    c.AllowEarlyFlee,
 		maxFleeAttempts:   c.MaxFleeAttempts,
 		maxFightingObs:    c.MaxFightingObs,
 		maxPendingObs:     c.MaxPendingObs,
@@ -183,7 +197,7 @@ func (c Config) validate() (config, error) {
 	}
 	if len(c.SafeTargets) == 0 || c.GoalLevel < 2 ||
 		c.FleeBelowPct <= 0 || c.FleeBelowPct >= 100 ||
-		c.RecoverToPct <= c.FleeBelowPct || c.RecoverToPct > 100 ||
+		c.RecoverToPct <= c.FleeBelowPct || c.RecoverToPct > 100 || c.MinMovement < 0 ||
 		c.MaxFleeAttempts < 1 || c.MaxFightingObs < 1 || c.MaxPendingObs < 1 ||
 		c.MaxUnverifiedEnds < 1 || c.MaxCommands < 1 || c.MaxObservations < 1 {
 		return config{}, errInvalidConfig
@@ -387,8 +401,13 @@ type State struct {
 	unexpected      bool
 	approvedSeq     uint64
 
+	// GoalReached records that an accepted observation showed the goal level,
+	// even if the pilot is still fighting or later halts for another reason.
+	GoalReached bool
+
 	// Counters for the report.
 	FleeAttempts   int
+	EarlyFlees     int
 	FailedFlees    int
 	Kills          int
 	ServerEscapes  int
@@ -411,6 +430,7 @@ func New(cfg Config) (State, error) {
 // player-visible values and no world identifiers.
 type view struct {
 	hp, maxHP int
+	mv        int
 	position  string
 	fighting  bool
 	target    string
@@ -428,6 +448,7 @@ func snapshot(o Observation) view {
 	v := view{
 		hp:        o.Vitals.HP,
 		maxHP:     o.Vitals.MaxHP,
+		mv:        o.Vitals.MV,
 		position:  canonical(o.Progression.Position),
 		fighting:  o.Combat.Fighting,
 		target:    o.Combat.Target,
@@ -499,6 +520,7 @@ func Observe(s State, o Observation) (State, Effect) {
 	s.ready = true
 	previousRoom := s.view.room
 	s.view = snapshot(o)
+	s.GoalReached = s.GoalReached || s.view.level >= s.cfg.goalLevel
 	if o.ServerEscape && !s.view.fighting && !s.fleeOutstanding && previousRoom.Name != "" && previousRoom != s.view.room &&
 		(s.Phase == PhaseEngaged || s.Phase == PhasePending || s.Phase == PhaseEscape) {
 		s.ServerEscapes++
@@ -512,7 +534,8 @@ func Observe(s State, o Observation) (State, Effect) {
 	eff.Accepted = true
 
 	// Settle fight evidence first so the kill that reaches the goal counts,
-	// then let a downed character or the goal override any other halt.
+	// then let a downed character, or the goal once out of combat, override
+	// any other halt.
 	s, reason = s.step()
 	if t := s.terminal(); t != "" {
 		return s.halt(t, eff, true)
@@ -606,14 +629,19 @@ func (s State) terminal() string {
 	if s.view.hp <= 0 {
 		return ReasonCharacterDown
 	}
-	if s.view.level >= s.cfg.goalLevel {
+	// Reaching the goal mid-fight must not strip the character's guard: a
+	// halted pilot cannot flee. Halt for success once the fight has ended.
+	if !s.view.fighting && s.view.level >= s.cfg.goalLevel {
 		return ReasonLevelReached
 	}
 	return ""
 }
 
-func (s State) lowHP() bool     { return s.view.hp*100 <= s.view.maxHP*s.cfg.fleeBelowPct }
-func (s State) recovered() bool { return s.view.hp*100 >= s.view.maxHP*s.cfg.recoverToPct }
+func (s State) lowHP() bool { return s.view.hp*100 <= s.view.maxHP*s.cfg.fleeBelowPct }
+func (s State) tired() bool { return s.view.mv < s.cfg.minMovement }
+func (s State) recovered() bool {
+	return !s.tired() && s.view.hp*100 >= s.view.maxHP*s.cfg.recoverToPct
+}
 
 // step applies the phase rules for an accepted, non-terminal snapshot.
 func (s State) step() (State, string) {
@@ -744,6 +772,11 @@ func (s State) roomSafeForRecovery() bool {
 }
 
 func (s State) outOfFight() (State, string) {
+	if s.Phase == PhasePending && s.xpGained() {
+		// The opening blow can end the fight before the game ever reports one.
+		// Experience since the kill was sent shows the fight happened.
+		s.Phase = PhaseEngaged
+	}
 	switch s.Phase {
 	case PhasePending:
 		// The kill was sent but the game has not shown fighting yet. Keep
@@ -799,6 +832,7 @@ func (s State) outOfFight() (State, string) {
 type Report struct {
 	Phase                Phase  `json:"phase"`
 	HaltReason           string `json:"halt_reason,omitempty"`
+	GoalReached          bool   `json:"goal_reached,omitempty"`
 	Level                int    `json:"level"`
 	TNL                  int    `json:"tnl"`
 	HP                   int    `json:"hp"`
@@ -812,6 +846,7 @@ type Report struct {
 	ServerEscapes        int    `json:"server_escapes"`
 	Escapes              int    `json:"escapes"`
 	FleeAttempts         int    `json:"flee_attempts"`
+	EarlyFlees           int    `json:"early_flees,omitempty"`
 	FailedFlees          int    `json:"failed_flees"`
 	UnverifiedEnds       int    `json:"unverified_ends"`
 	Commands             int    `json:"commands"`
@@ -824,11 +859,13 @@ func (s State) Report() Report {
 	r := Report{
 		Phase:                s.Phase,
 		HaltReason:           s.HaltReason,
+		GoalReached:          s.GoalReached,
 		Target:               s.TargetKeyword,
 		Kills:                s.Kills,
 		ServerEscapes:        s.ServerEscapes,
 		Escapes:              s.Escapes,
 		FleeAttempts:         s.FleeAttempts,
+		EarlyFlees:           s.EarlyFlees,
 		FailedFlees:          s.FailedFlees,
 		UnverifiedEnds:       s.UnverifiedEnds,
 		RoomChangedAfterFlee: s.FleeMoved,

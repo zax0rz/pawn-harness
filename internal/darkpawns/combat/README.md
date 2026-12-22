@@ -42,6 +42,16 @@ Halts: `character_dead`, `character_down`, `level_reached`, `flee_exhausted`,
 `combat_stalled`, `engage_unconfirmed`, `recovery_unsafe`,
 `posture_unavailable`, `unexpected_combat`, `no_progress`, `budget_exhausted`.
 
+A weak opponent can die to the opening blow, so the game never reports
+fighting. Experience gained since the `kill` settles it: the kill counts and
+the pilot moves on. With no fighting and no experience it halts with
+`engage_unconfirmed`.
+
+`level_reached` waits for the fight to end. Below level two each landed hit
+grants experience, so the level can change while the opponent is alive.
+`goal_reached` in the report records it at once. An adapter must keep observing
+and proposing until `PhaseHalted`, not disconnect when the level changes.
+
 ## Checks
 
 ```sh

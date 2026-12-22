@@ -37,12 +37,21 @@
 //   - At or below FleeBelowPct of HP while fighting, only flee is approved.
 //     At most MaxFleeAttempts flees are approved per fight; the snapshot that
 //     shows the last one failed halts the pilot (flee_exhausted).
+//   - Above that threshold a flee is held, unless AllowEarlyFlee opts in.
+//     EarlyFlees counts those separately from forced ones.
+//   - Below MinMovement movement points a kill is held and rest is approved,
+//     because the game refuses to flee without them. The reserve is checked
+//     before a fight; a character already fighting keeps the flee rules.
 //   - An opponent other than the approved target, or any fight the pilot did
 //     start with an unlisted mob, is unexpected: the pilot flees and halts
 //     once the fight ends (unexpected_combat).
 //   - Recovery requires a room whose visible mobs are all allow-listed and
 //     idle. Rest is approved only while hurt; standing only once recovered;
 //     a kill only once standing at or above RecoverToPct.
+//   - Reaching GoalLevel mid-fight sets GoalReached but does not halt. The
+//     pilot keeps its fight and flee rules, then halts (level_reached) on
+//     the first snapshot out of combat. A character lost or stuck before
+//     then halts with that reason instead.
 //   - Fights, pending waits, unverified fight ends, commands and
 //     observations are each bounded; exceeding a bound halts the pilot.
 //

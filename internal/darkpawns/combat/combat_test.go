@@ -255,7 +255,7 @@ func TestHappyPathToSecondLevel(t *testing.T) {
 	// Level two: level rises and tnl resets to the next level's requirement.
 	r.observe(obs(9, hp(96), level(2), progression(1200, 2400), mobs()), PhaseHalted, ReasonLevelReached)
 
-	want := Report{Phase: PhaseHalted, HaltReason: ReasonLevelReached, Level: 2, TNL: 2400, HP: 96, MaxHP: 100,
+	want := Report{Phase: PhaseHalted, HaltReason: ReasonLevelReached, GoalReached: true, Level: 2, TNL: 2400, HP: 96, MaxHP: 100,
 		Position: "standing", Kills: 2, Commands: 4, Observations: 9}
 	if got := r.s.Report(); got != want {
 		t.Fatalf("report %+v, want %+v", got, want)
