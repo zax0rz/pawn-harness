@@ -351,7 +351,7 @@ func sanitizeDecodeError(err error) string {
 		}
 		knownSlots := []string{
 			"vitals", "status", "progression", "affects", "combat",
-			"inventory", "equipment", "room", "entities",
+			"inventory", "equipment", "room", "entities", "skills", "doors",
 		}
 		for _, slot := range knownSlots {
 			prefix := fmt.Sprintf("slot %q: ", slot)

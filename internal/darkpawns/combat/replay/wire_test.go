@@ -187,3 +187,133 @@ func TestDecodeWireSnapshotFailsClosedOnMalformedOrMissingFields(t *testing.T) {
 		t.Fatal("expected DecodeTrajectoryJSONL to fail closed on malformed line")
 	}
 }
+
+func TestDecodeWireSnapshotSkillsAndDoors(t *testing.T) {
+	// Valid skills (including omitted cost and explicit cost) and doors.
+	raw := `{
+		"seq": 22,
+		"prompt_received": true,
+		"state": {
+			"connected": true,
+			"gmcp_enabled": true,
+			"skills": {
+				"known": true,
+				"fresh": true,
+				"seq": 20,
+				"value": {
+					"practices": 3,
+					"kind": "skill",
+					"skills": [
+						{"name": "kick", "proficiency": "average"},
+						{"name": "bash", "proficiency": "not learned"},
+						{"name": "magic missile", "proficiency": "poor", "cost": 15, "cost_unit": "mana"}
+					]
+				}
+			},
+			"doors": {
+				"known": true,
+				"fresh": true,
+				"seq": 21,
+				"value": {
+					"num": 401,
+					"doors": {
+						"n": {"name": "gate", "state": "closed"},
+						"e": {"state": "locked"},
+						"s": {"name": "door", "state": "open"}
+					}
+				}
+			}
+		}
+	}`
+	snap, err := DecodeWireSnapshot([]byte(raw))
+	if err != nil {
+		t.Fatalf("DecodeWireSnapshot skills+doors: %v", err)
+	}
+	if !snap.State.Skills.Known || !snap.State.Skills.Fresh || snap.State.Skills.Value == nil {
+		t.Fatalf("skills not decoded: %+v", snap.State.Skills)
+	}
+	sk := snap.State.Skills.Value
+	if sk.Practices != 3 || sk.Kind != "skill" || len(sk.Skills) != 3 {
+		t.Fatalf("skills value mismatch: %+v", sk)
+	}
+	if sk.Skills[0].Cost != nil {
+		t.Fatalf("omitted skill cost must remain nil, got %+v", sk.Skills[0])
+	}
+	if sk.Skills[2].Cost == nil || *sk.Skills[2].Cost != 15 || sk.Skills[2].CostUnit != "mana" {
+		t.Fatalf("explicit skill cost mismatch: %+v", sk.Skills[2])
+	}
+	if !snap.State.Doors.Known || !snap.State.Doors.Fresh || snap.State.Doors.Value == nil {
+		t.Fatalf("doors not decoded: %+v", snap.State.Doors)
+	}
+	dr := snap.State.Doors.Value
+	if dr.Num != 401 || len(dr.Doors) != 3 {
+		t.Fatalf("doors value mismatch: %+v", dr)
+	}
+	if dr.Doors["n"] != (WireRoomDoor{Name: "gate", State: "closed"}) ||
+		dr.Doors["e"] != (WireRoomDoor{Name: "", State: "locked"}) ||
+		dr.Doors["s"] != (WireRoomDoor{Name: "door", State: "open"}) {
+		t.Fatalf("doors map mismatch: %+v", dr.Doors)
+	}
+
+	// Observed-empty skills [] and observed-empty doors {} stay non-nil.
+	emptyRaw := `{
+		"seq": 23,
+		"prompt_received": true,
+		"state": {
+			"connected": true,
+			"gmcp_enabled": true,
+			"skills": {"known": true, "fresh": true, "seq": 22, "value": {"practices": 0, "kind": "skill", "skills": []}},
+			"doors": {"known": true, "fresh": true, "seq": 23, "value": {"num": 401, "doors": {}}}
+		}
+	}`
+	emptySnap, err := DecodeWireSnapshot([]byte(emptyRaw))
+	if err != nil {
+		t.Fatalf("DecodeWireSnapshot observed-empty: %v", err)
+	}
+	if emptySnap.State.Skills.Value == nil || emptySnap.State.Skills.Value.Skills == nil || len(emptySnap.State.Skills.Value.Skills) != 0 {
+		t.Fatalf("observed-empty skills lost: %+v", emptySnap.State.Skills)
+	}
+	if emptySnap.State.Doors.Value == nil || emptySnap.State.Doors.Value.Doors == nil || len(emptySnap.State.Doors.Value.Doors) != 0 {
+		t.Fatalf("observed-empty doors lost: %+v", emptySnap.State.Doors)
+	}
+
+	// Missing skills/doors slots (old recordings) decode cleanly as unknown.
+	oldRaw := `{"seq": 24, "prompt_received": true, "state": {"connected": true, "gmcp_enabled": true}}`
+	oldSnap, err := DecodeWireSnapshot([]byte(oldRaw))
+	if err != nil {
+		t.Fatalf("DecodeWireSnapshot old row: %v", err)
+	}
+	if oldSnap.State.Skills.Known || oldSnap.State.Skills.Value != nil || oldSnap.State.Doors.Known || oldSnap.State.Doors.Value != nil {
+		t.Fatalf("omitted skills/doors should be unknown: skills=%+v doors=%+v", oldSnap.State.Skills, oldSnap.State.Doors)
+	}
+
+	// Malformed skills and doors fail closed.
+	badCases := []struct {
+		name string
+		raw  string
+	}{
+		{"skills missing kind", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"practices":0,"skills":[]}}}}`},
+		{"skills empty kind", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"practices":0,"kind":"","skills":[]}}}}`},
+		{"skills missing practices", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"kind":"skill","skills":[]}}}}`},
+		{"skills negative practices", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"practices":-1,"kind":"skill","skills":[]}}}}`},
+		{"skills missing array", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"practices":0,"kind":"skill"}}}}`},
+		{"skills non-array", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"practices":0,"kind":"skill","skills":5}}}}`},
+		{"skill entry missing name", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"practices":0,"kind":"skill","skills":[{"proficiency":"good"}]}}}}`},
+		{"skill entry missing proficiency", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"practices":0,"kind":"skill","skills":[{"name":"kick"}]}}}}`},
+		{"skill entry string cost", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"practices":0,"kind":"skill","skills":[{"name":"kick","proficiency":"good","cost":"5"}]}}}}`},
+		{"skill entry negative cost", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"skills":{"known":true,"fresh":true,"value":{"practices":0,"kind":"skill","skills":[{"name":"kick","proficiency":"good","cost":-1}]}}}}`},
+		{"doors zero num", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"doors":{"known":true,"fresh":true,"value":{"num":0,"doors":{}}}}}`},
+		{"doors missing num", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"doors":{"known":true,"fresh":true,"value":{"doors":{}}}}}`},
+		{"doors missing map", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"doors":{"known":true,"fresh":true,"value":{"num":101}}}}`},
+		{"doors bad direction", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"doors":{"known":true,"fresh":true,"value":{"num":101,"doors":{"x":{"state":"closed"}}}}}}`},
+		{"doors bad state", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"doors":{"known":true,"fresh":true,"value":{"num":101,"doors":{"s":{"state":"ajar"}}}}}}`},
+		{"doors non-string name", `{"seq":1,"prompt_received":true,"state":{"connected":true,"gmcp_enabled":true,"doors":{"known":true,"fresh":true,"value":{"num":101,"doors":{"s":{"name":5,"state":"closed"}}}}}}`},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := DecodeWireSnapshot([]byte(tc.raw)); err == nil {
+				t.Fatalf("expected error for %s, got %+v", tc.name, got)
+			}
+		})
+	}
+}
