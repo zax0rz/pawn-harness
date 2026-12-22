@@ -121,6 +121,16 @@ var baseVerbs = []options.Verb{
 		Combat:           options.CombatAllowed,
 	},
 
+	// Hold: learned from "help hold" (GRAB HOLD, commands.hlp), which gives a
+	// torch as its example; POS_RESTING or above, allowed in or out of combat.
+	{
+		Command:          "hold",
+		Description:      "hold",
+		Target:           options.TargetInventory,
+		RequiredPostures: posRestingOrAbove,
+		Combat:           options.CombatAllowed,
+	},
+
 	// Wield: learned from "help wield" (WIELD, commands.hlp); POS_RESTING or
 	// above, allowed in or out of combat.
 	{
@@ -719,6 +729,45 @@ func lookedToward(command, text string) (dir, seen string, ok bool) {
 	}
 	seen, _, _ = strings.Cut(after, "\n\n")
 	return dir, seen, true
+}
+
+// listedExits reads the directions that the exits command printed. It takes
+// nothing else from the text, such as the names of the rooms beyond.
+func listedExits(command, text string) ([]string, bool) {
+	if command != "exits" {
+		return nil, false
+	}
+	const heading = "Obvious exits:\n"
+	text = strings.ReplaceAll(text, "\r", "")
+	_, list, ok := strings.Cut("\n"+text, "\n"+heading)
+	if !ok {
+		return nil, false
+	}
+	exits := []string{}
+	for line := range strings.Lines(list) {
+		label, _, ok := strings.Cut(line, " - ")
+		dir := strings.ToLower(strings.TrimSpace(label))
+		if !ok || !slices.ContainsFunc(canonicalShortDirs, func(d string) bool { return shortToFullDir[d] == dir }) {
+			break
+		}
+		exits = append(exits, dir)
+	}
+	return exits, true
+}
+
+var oppositeDir = map[string]string{
+	"north": "south", "south": "north", "east": "west", "west": "east", "up": "down", "down": "up",
+}
+
+// wayBack reports the direction opposite to a step that ended in the dark. A
+// passage may not lead back the same way. The game then refuses, or leads
+// somewhere else, as it would for any player.
+func wayBack(command, text string) (string, bool) {
+	back, ok := oppositeDir[command]
+	if !ok || !strings.Contains("\n"+strings.ReplaceAll(text, "\r", ""), "\nIt is too dark here to see") {
+		return "", false
+	}
+	return back, true
 }
 
 // readDoorVerbs offers to open a door that the last look described. Some exits
