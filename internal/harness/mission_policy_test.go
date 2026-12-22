@@ -16,7 +16,7 @@ import (
 var missionTestOptions = []string{
 	"move north", "move east", "move south", "move west",
 	"list", "buy bread", "fill skin fountain", "help fill", "help buy",
-	"look", "wait", "escalate", "finish",
+	"look", "wait", "ask for help", "escalate", "finish",
 }
 
 type capturedCall struct {
@@ -641,5 +641,20 @@ func TestMissionPacingWithoutPrivateRoomKeys(t *testing.T) {
 			t.Fatalf("missing stall guidance: %+v", pacing)
 		}
 		history = append(history, "move south")
+	}
+}
+
+// The player sees each answer, but never a question still waiting for one.
+func TestMissionPolicyShowsGuideAnswers(t *testing.T) {
+	var calls []capturedCall
+	p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{DisableRecall: true}, captureChoose(&calls, "look"))
+	home := roomObs("rk-home", "Temple", 20, mission.Exit{Direction: "south", Name: "Street"})
+	req := mission.Request{ID: "run-1", Spec: testSpec("w1", "Alice", "water-bread"), Start: home, Current: home, Options: missionTestOptions}
+	req.Help = []mission.Help{{Step: 3, Question: "Stuck.", Answer: "Go south."}, {Step: 5, Question: "Still stuck."}}
+	if _, err := p.Choose(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls[0].prompt.GuideAnswers; !slices.Equal(got, []missionPromptHelp{{Step: 3, Question: "Stuck.", Answer: "Go south."}}) {
+		t.Fatalf("guide answers = %+v", got)
 	}
 }

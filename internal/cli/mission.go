@@ -15,6 +15,8 @@ func runMission(ctx context.Context, open MissionOpener, op string, raw []byte) 
 		call   func(context.Context, missionhost.IDRequest) (missionhost.PublicStatus, error)
 		assign *missionhost.AssignRequest
 		events *missionhost.EventsRequest
+		answer *missionhost.AnswerRequest
+		wait   *missionhost.WaitRequest
 	)
 	switch op {
 	case "mission.assign":
@@ -25,6 +27,16 @@ func runMission(ctx context.Context, open MissionOpener, op string, raw []byte) 
 	case "mission.events":
 		events = &missionhost.EventsRequest{}
 		if err := decodeStrict(raw, events); err != nil {
+			return nil, err
+		}
+	case "mission.answer":
+		answer = &missionhost.AnswerRequest{}
+		if err := decodeStrict(raw, answer); err != nil {
+			return nil, err
+		}
+	case "mission.wait":
+		wait = &missionhost.WaitRequest{}
+		if err := decodeStrict(raw, wait); err != nil {
 			return nil, err
 		}
 	case "mission.status", "mission.pause", "mission.resume", "mission.stop", "mission.takeover":
@@ -47,6 +59,10 @@ func runMission(ctx context.Context, open MissionOpener, op string, raw []byte) 
 		return h.Assign(ctx, *assign)
 	case events != nil:
 		return h.Events(ctx, *events)
+	case answer != nil:
+		return h.Answer(ctx, *answer)
+	case wait != nil:
+		return h.Wait(ctx, *wait)
 	}
 	switch op {
 	case "mission.status":

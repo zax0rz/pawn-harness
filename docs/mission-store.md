@@ -22,6 +22,7 @@ func (s *Store) Close() error
 func (s *Store) Start(ctx context.Context, spec Spec) (Status, error)
 func (s *Store) Get(ctx context.Context, id string) (Status, error)
 func (s *Store) Control(ctx context.Context, id, verb string) (Status, error)
+func (s *Store) Answer(ctx context.Context, id, text string) (Status, error)
 func (s *Store) Events(ctx context.Context, id string, after int64) ([]Event, error)
 func (s *Store) Step(ctx context.Context, id string, w World, p Policy) (Status, error)
 // Internal view for offline grading only (keeps the private room key):
@@ -49,6 +50,7 @@ harness). `Error()` is sanitized; the raw cause is reachable only through
 | `ErrScopeOpen` | `Start` found an open mission for the same world and character; that mission's `Status` is returned too |
 | `ErrTerminal` | the verb does not apply to a terminal mission |
 | `ErrNotActive` | the verb does not apply to the current state |
+| `ErrNoQuestion` | `Answer` was called while no question is open |
 | `ErrUnresolved` | a dispatched command has an unresolved outcome; `takeover` before `resume` |
 
 A detached worker pauses a mission when it cannot verify the observation
@@ -89,6 +91,11 @@ mission (idempotent). A different spec for the same scope returns
 | `unknown` | re-observe and reconcile only; no policy, no dispatch | `takeover`, `stop`; `resume`/`pause` are rejected with `ErrUnresolved` |
 | `completed`, `stopped`, `exhausted`, `escalated` | nothing | terminal; repeats of `stop` are idempotent |
 
+`ask for help` moves `active` to `paused` with reason `asked for help`.
+`Answer` moves it back to `active`. Any verb that leaves that pause closes the
+question unanswered. Questions and answers live in the mission's progress
+record, so no table changed.
+
 Every applied verb writes a `control` event whose `Reason` is the previous
 state. `resume` from `paused` or `takeover` closes a pending move, fill or
 list on record (`takeover (closed pending move north)`). A pending purchase is
@@ -124,8 +131,9 @@ world or policy I/O.
    `Start` or `Current`, sanitized reply, `Price` equal to the store's valid
    quote or `0`, `Options` = `move <direction>` for every visible exit (in
    observation order) followed by `list, buy bread, fill skin fountain, help
-   fill, help buy, look, wait, escalate, finish`, and the last 12 history
-   entries.
+   fill, help buy, look, wait, ask for help, escalate, finish`, the last 12
+   history entries, and every question asked so far with its answer. `ask for
+   help` is left out after three questions and on the last step.
 4. **Record.** A transaction fenced by the lease token and by the revision the
    policy saw writes one `proposed` event and charges one step for every
    recorded outcome (invalid option, blocked proposal, policy error or
@@ -144,7 +152,7 @@ world or policy I/O.
    one fresh observation, because an adapter may return a pre-action
    snapshot.
 
-`wait`, `finish` and `escalate` are controller actions: they are recorded and
+`wait`, `ask for help`, `finish` and `escalate` are controller actions: they are recorded and
 charged, never dispatched, and produce no `dispatch` event.
 
 ### Guards
@@ -222,7 +230,7 @@ sequence; `Events(after)` returns events with `Seq > after` in order (at most
 | `proposed` | the policy returned or failed | raw choice (bounded) | `accepted`, `invalid option`, `policy error`, `rejected: <why>`, `blocked: <why>`, `withheld: …` |
 | `blocked` | a guard withheld a proposal, `finish` was rejected, or the world refused to send | the proposal | the guard reason, or `world did not send: …` |
 | `dispatch` | reservation committed immediately before `World.Act` | the command | `reserved (step N)` |
-| `control` | a verb was applied (`start` included) | the verb | previous state |
+| `control` | a verb was applied (`start` included) | the verb, `ask for help` or `answer` | previous state, the question, or the answer |
 | `terminal` | the mission entered a terminal state | `finish` / `escalate` when proposed | `completed`, `stopped`, `steps`, `spend`, `deadline`, `voluntary escalation`, `precondition: …`, `order violated: …` |
 
 Exactly one `dispatch` event exists per `World.Act` call and it is written

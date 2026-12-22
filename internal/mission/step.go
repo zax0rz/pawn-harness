@@ -411,6 +411,14 @@ func (s *Store) decideTx(ctx context.Context, id, token string, viewRevision int
 				row.Reason = "voluntary escalation"
 				appendHistory(row, choice)
 				events = append(events, Event{Kind: KindTerminal, Action: choice, Reason: row.Reason, Step: row.Steps})
+			case choice == OptAsk:
+				proposed.Reason = "accepted"
+				q := helpQuestion(row)
+				row.Progress.Help = append(row.Progress.Help, Help{Step: row.Steps, Question: q, AskedAt: now})
+				row.State = StatePaused
+				row.Reason = ReasonHelp
+				appendHistory(row, choice)
+				events = append(events, Event{Kind: KindControl, Action: choice, Reason: q, Step: row.Steps})
 			case choice == OptWait:
 				proposed.Reason = "accepted"
 				appendHistory(row, choice)

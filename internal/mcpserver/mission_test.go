@@ -69,7 +69,7 @@ func TestMissionToolsReattachWithCursor(t *testing.T) {
 	cs := connectMission(t, h)
 
 	list, _ := cs.ListTools(context.Background(), nil)
-	want := map[string]bool{"mission.assign": false, "mission.status": false, "mission.events": false, "mission.pause": false, "mission.resume": false, "mission.stop": false, "mission.takeover": false}
+	want := map[string]bool{"mission.assign": false, "mission.status": false, "mission.events": false, "mission.answer": false, "mission.pause": false, "mission.resume": false, "mission.stop": false, "mission.takeover": false}
 	for _, tool := range list.Tools {
 		if _, ok := want[tool.Name]; ok {
 			want[tool.Name] = true

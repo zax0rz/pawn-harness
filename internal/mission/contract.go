@@ -30,6 +30,7 @@ type Request struct {
 	Steps, Spent   int
 	Options        []string
 	History        []string
+	Help           []Help
 }
 type Event struct {
 	Seq                      int64
@@ -44,7 +45,21 @@ type Status struct {
 	Start, Current    Observation
 	Steps, Spent      int
 	Cursor            int64
+	Help              []Help
 }
+
+// Help is one question the character asked its supervisor. Answer is empty
+// until one arrives.
+type Help struct {
+	Step     int       `json:"step"`
+	Question string    `json:"question"`
+	Answer   string    `json:"answer,omitempty"`
+	AskedAt  time.Time `json:"asked_at"`
+}
+
+// NeedsHelp reports that the mission is paused on an unanswered question.
+func (s Status) NeedsHelp() bool { return s.State == StatePaused && s.Reason == ReasonHelp }
+
 type World interface {
 	Observe(context.Context) (Observation, error)
 	Act(context.Context, string) (Observation, error)

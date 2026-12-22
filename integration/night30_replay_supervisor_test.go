@@ -442,7 +442,7 @@ func TestNight30ReplayFreshInstallAndSupervisorJourney(t *testing.T) {
 		}
 	}
 	slices.Sort(listedTools)
-	e.check("MCP lists 7 mission tools", len(listedTools) == 7, strings.Join(listedTools, ","))
+	e.check("MCP lists 8 mission tools", len(listedTools) == 8, strings.Join(listedTools, ","))
 
 	var mcpStatus missionStatusJSON
 	rawStatus1 := mcpA.mustJSON("mission.status", map[string]any{"id": st1.ID}, &mcpStatus)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,8 +60,21 @@ const (
 	OptHelpBuy  = "help buy"
 	OptLook     = "look"
 	OptWait     = "wait"
+	OptAsk      = "ask for help"
 	OptEscalate = "escalate"
 	OptFinish   = "finish"
+)
+
+// Asking for help pauses the mission with ReasonHelp until Answer or a control
+// verb moves it on.
+const (
+	ReasonHelp     = "asked for help"
+	MaxAsks        = 3
+	MaxAnswerRunes = 400
+
+	actionAnswer     = "answer"
+	maxQuestionRunes = 400
+	helpRecentCount  = 3
 )
 
 // Event kinds.
@@ -703,6 +717,7 @@ type progress struct {
 	Bought        bool   `json:"bought"`   // a Store-dispatched purchase was verified
 	Quote         *quote `json:"quote,omitempty"`
 	ExternalBread int    `json:"external_bread"`
+	Help          []Help `json:"help,omitempty"`
 }
 
 type intent struct {
@@ -801,7 +816,7 @@ func newOpaqueID(prefix string) (string, error) {
 func (r *missionRow) status() Status {
 	st := Status{
 		ID: r.ID, State: r.State, Reason: r.Reason, Spec: r.Spec,
-		Steps: r.Steps, Spent: r.Spent, Cursor: r.Cursor,
+		Steps: r.Steps, Spent: r.Spent, Cursor: r.Cursor, Help: slices.Clone(r.Progress.Help),
 	}
 	if r.Start != nil {
 		st.Start = externalObservation(*r.Start, 0)
@@ -869,8 +884,9 @@ func (r *missionRow) request() Request {
 		Spec:    r.Spec,
 		Steps:   r.Steps,
 		Spent:   r.Spent,
-		Options: optionsFor(r.Current),
+		Options: optionsFor(r.Current, r.mayAsk()),
 		History: tail(r.History, historyInView),
+		Help:    slices.Clone(r.Progress.Help),
 	}
 	if r.Start != nil {
 		req.Start = externalObservation(*r.Start, 0)
@@ -888,8 +904,13 @@ func tail(h []string, n int) []string {
 	return append([]string{}, h[len(h)-n:]...)
 }
 
+// mayAsk limits questions, and keeps a step in hand to use the answer.
+func (r *missionRow) mayAsk() bool {
+	return len(r.Progress.Help) < MaxAsks && r.Steps+1 < r.Spec.MaxSteps
+}
+
 // optionsFor lists every visible exit first, then the fixed menu.
-func optionsFor(o *Observation) []string {
+func optionsFor(o *Observation, mayAsk bool) []string {
 	opts := make([]string, 0, 12)
 	seen := map[string]bool{}
 	if o != nil {
@@ -901,7 +922,11 @@ func optionsFor(o *Observation) []string {
 			opts = append(opts, MovePrefix+e.Direction)
 		}
 	}
-	return append(opts, OptList, OptBuy, OptFill, OptHelpFill, OptHelpBuy, OptLook, OptWait, OptEscalate, OptFinish)
+	opts = append(opts, OptList, OptBuy, OptFill, OptHelpFill, OptHelpBuy, OptLook, OptWait)
+	if mayAsk {
+		opts = append(opts, OptAsk)
+	}
+	return append(opts, OptEscalate, OptFinish)
 }
 
 // ---- persistence ----
