@@ -374,6 +374,194 @@ type WireRoomEntities struct {
 	Items   []WireRoomItem   `json:"items"`
 }
 
+// WireSkillEntry mirrors pkg/mudclient.SkillEntry (one Char.Skills entry).
+// Cost is a pointer so wire omission stays nil rather than being fabricated as 0.
+type WireSkillEntry struct {
+	Name        string `json:"name"`
+	Proficiency string `json:"proficiency"`
+	Cost        *int   `json:"cost,omitempty"`
+	CostUnit    string `json:"cost_unit,omitempty"`
+}
+
+// UnmarshalJSON strictly decodes one Char.Skills entry without inventing
+// missing fields or zeroing omitted costs.
+func (e *WireSkillEntry) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := decodeStrictObject(data, &raw); err != nil {
+		return err
+	}
+	name, err := parseRequiredStringField(raw, "name")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(name) == "" {
+		return errors.New("skill entry missing non-empty \"name\"")
+	}
+	prof, err := parseRequiredStringField(raw, "proficiency")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(prof) == "" {
+		return errors.New("skill entry missing non-empty \"proficiency\"")
+	}
+	var cost *int
+	if rawCost, exists := raw["cost"]; exists && !isJSONNull(rawCost) {
+		n, err := parseStrictInt(rawCost)
+		if err != nil {
+			return fmt.Errorf("skill entry invalid \"cost\": %w", err)
+		}
+		if n < 0 {
+			return errors.New("skill entry invalid \"cost\": must be non-negative")
+		}
+		cost = &n
+	}
+	costUnit, err := parseOptionalStringField(raw, "cost_unit")
+	if err != nil {
+		return err
+	}
+	*e = WireSkillEntry{
+		Name:        name,
+		Proficiency: prof,
+		Cost:        cost,
+		CostUnit:    costUnit,
+	}
+	return nil
+}
+
+// WireSkills mirrors pkg/mudclient.Skills (GMCP Char.Skills).
+type WireSkills struct {
+	Practices int              `json:"practices"`
+	Kind      string           `json:"kind"`
+	Skills    []WireSkillEntry `json:"skills"`
+}
+
+// UnmarshalJSON requires practices, non-empty kind, and an explicit skills
+// array (preserving observed-empty [] as a non-nil empty slice).
+func (s *WireSkills) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := decodeStrictObject(data, &raw); err != nil {
+		return err
+	}
+	practices, err := parseRequiredIntField(raw, "practices")
+	if err != nil {
+		return err
+	}
+	if practices < 0 {
+		return errors.New("skills invalid \"practices\": must be non-negative")
+	}
+	kind, err := parseRequiredStringField(raw, "kind")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(kind) == "" {
+		return errors.New("skills missing non-empty \"kind\"")
+	}
+	rawSkills, exists := raw["skills"]
+	if !exists || isJSONNull(rawSkills) {
+		return errors.New("skills missing required array field \"skills\"")
+	}
+	trimmed := bytes.TrimSpace(rawSkills)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return errors.New("skills invalid \"skills\": expected JSON array")
+	}
+	var entries []WireSkillEntry
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return fmt.Errorf("skills invalid \"skills\": %w", err)
+	}
+	if entries == nil {
+		entries = []WireSkillEntry{}
+	}
+	*s = WireSkills{
+		Practices: practices,
+		Kind:      kind,
+		Skills:    entries,
+	}
+	return nil
+}
+
+// WireRoomDoor mirrors pkg/mudclient.RoomDoor (last observed state for one
+// direction of a room). Name is empty when the game text named no door.
+type WireRoomDoor struct {
+	Name  string `json:"name,omitempty"`
+	State string `json:"state"`
+}
+
+// UnmarshalJSON requires state to be one of open, closed, or locked.
+func (d *WireRoomDoor) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := decodeStrictObject(data, &raw); err != nil {
+		return err
+	}
+	name, err := parseOptionalStringField(raw, "name")
+	if err != nil {
+		return err
+	}
+	state, err := parseRequiredStringField(raw, "state")
+	if err != nil {
+		return err
+	}
+	switch state {
+	case "open", "closed", "locked":
+	default:
+		return errors.New("room door invalid \"state\"")
+	}
+	*d = WireRoomDoor{
+		Name:  name,
+		State: state,
+	}
+	return nil
+}
+
+// WireRoomDoors mirrors pkg/mudclient.RoomDoors (GMCP Room.Door state for room
+// Num). Num ties the doors to Room.Info.Num and is stripped at the observation
+// boundary.
+type WireRoomDoors struct {
+	Num   int                     `json:"num"`
+	Doors map[string]WireRoomDoor `json:"doors"`
+}
+
+// UnmarshalJSON requires a positive room num and an explicit doors object
+// keyed only by short directions (n, e, s, w, u, d).
+func (r *WireRoomDoors) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := decodeStrictObject(data, &raw); err != nil {
+		return err
+	}
+	num, err := parseRequiredIntField(raw, "num")
+	if err != nil {
+		return err
+	}
+	if num <= 0 {
+		return errors.New("doors invalid \"num\": must be positive")
+	}
+	rawDoorsVal, exists := raw["doors"]
+	if !exists || isJSONNull(rawDoorsVal) {
+		return errors.New("doors missing required object field \"doors\"")
+	}
+	var rawDoors map[string]json.RawMessage
+	if err := decodeStrictObject(rawDoorsVal, &rawDoors); err != nil {
+		return fmt.Errorf("doors invalid \"doors\": %w", err)
+	}
+	doors := make(map[string]WireRoomDoor, len(rawDoors))
+	for dir, rawDoor := range rawDoors {
+		switch dir {
+		case "n", "e", "s", "w", "u", "d":
+		default:
+			return errors.New("doors invalid direction")
+		}
+		var door WireRoomDoor
+		if err := json.Unmarshal(rawDoor, &door); err != nil {
+			return fmt.Errorf("doors entry: %w", err)
+		}
+		doors[dir] = door
+	}
+	*r = WireRoomDoors{
+		Num:   num,
+		Doors: doors,
+	}
+	return nil
+}
+
 // WireHelpReply mirrors pkg/mudclient.HelpReply.
 type WireHelpReply struct {
 	Topic string `json:"topic"`
@@ -405,9 +593,11 @@ type WireStateSnapshot struct {
 	Progression WireTracked[WireProgression]          `json:"progression"`
 	Affects     WireTracked[WireAffects]              `json:"affects"`
 	Combat      WireTracked[WireCombat]               `json:"combat"`
+	Skills      WireTracked[WireSkills]               `json:"skills"`
 	Inventory   WireTracked[[]WireItemEntry]          `json:"inventory"`
 	Equipment   WireTracked[map[string]WireItemEntry] `json:"equipment"`
 	Room        WireTracked[WireRoomInfo]             `json:"room"`
+	Doors       WireTracked[WireRoomDoors]            `json:"doors"`
 	Entities    WireTracked[WireRoomEntities]         `json:"entities"`
 }
 
@@ -454,6 +644,9 @@ func (s *WireStateSnapshot) UnmarshalJSON(data []byte) error {
 	if err := decodeOptionalSlot(raw, "combat", &out.Combat); err != nil {
 		return err
 	}
+	if err := decodeOptionalSlot(raw, "skills", &out.Skills); err != nil {
+		return err
+	}
 	if err := decodeOptionalSlot(raw, "inventory", &out.Inventory); err != nil {
 		return err
 	}
@@ -461,6 +654,9 @@ func (s *WireStateSnapshot) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if err := decodeOptionalSlot(raw, "room", &out.Room); err != nil {
+		return err
+	}
+	if err := decodeOptionalSlot(raw, "doors", &out.Doors); err != nil {
 		return err
 	}
 	if err := decodeOptionalSlot(raw, "entities", &out.Entities); err != nil {
