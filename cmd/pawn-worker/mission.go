@@ -17,6 +17,7 @@ import (
 	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/mission"
 	"github.com/zax0rz/pawn-harness/internal/missionhost"
+	"github.com/zax0rz/pawn-harness/internal/mudletmap"
 )
 
 // Mission mode is explicit: the owner launches one worker for one mission id.
@@ -211,7 +212,7 @@ type liveDeps struct {
 	getenv    func(string) string
 	connect   func(ctx context.Context, cfg missionhost.LiveConfig, spec mission.Spec, spent int) (liveWorld, error)
 	decide    missionhost.DecideFunc
-	newPolicy func(memoryPath string, choose func(context.Context, string, []string) (string, error)) mission.Policy
+	newPolicy func(memoryPath string, opts harness.MissionPolicyOptions, choose func(context.Context, string, []string) (string, error)) mission.Policy
 	stdout    io.Writer
 	stderr    io.Writer
 }
@@ -248,7 +249,11 @@ func connectDarkPawns(ctx context.Context, cfg missionhost.LiveConfig, spec miss
 }
 
 func defaultLiveDeps() liveDeps {
-	return liveDeps{getenv: os.Getenv, connect: connectDarkPawns, newPolicy: harness.NewMissionPolicy, stdout: os.Stdout, stderr: os.Stderr}
+	return liveDeps{getenv: os.Getenv, connect: connectDarkPawns, newPolicy: newMissionPolicy, stdout: os.Stdout, stderr: os.Stderr}
+}
+
+func newMissionPolicy(memoryPath string, opts harness.MissionPolicyOptions, choose func(context.Context, string, []string) (string, error)) mission.Policy {
+	return harness.NewMissionPolicyWithOptions(memoryPath, opts, choose)
 }
 
 func runLive(ctx context.Context, host *missionhost.Host, spec mission.Spec, spent int, ma missionArgs) int {
@@ -267,13 +272,23 @@ func runLiveWith(ctx context.Context, d liveDeps, host *missionhost.Host, spec m
 	if err := cfg.CheckScope(spec); err != nil {
 		return missionFail(err)
 	}
+	// An owner who asked for a map gets it or an error, never a silent run without.
+	opts := harness.MissionPolicyOptions{Locate: host.Locate(ma.id)}
+	if cfg.Map != "" {
+		m, err := mudletmap.Load(ctx, cfg.Map)
+		if err != nil {
+			return missionFail(harness.UnavailableError("PAWN_MISSION_MAP: " + err.Error()))
+		}
+		_, _ = fmt.Fprintf(d.stderr, "pawn-worker: mission_map rooms=%d\n", m.Rooms())
+		opts.GameMap = host.GameMap(ma.id, m)
+	}
 	world, err := d.connect(ctx, cfg, spec, spent)
 	if err != nil {
 		return missionFail(err)
 	}
 	defer func() { _ = world.Close() }()
 	chooser := missionhost.NewChooser(cfg, d.decide)
-	pol := d.newPolicy(cfg.MemoryPath, chooser.Choose)
+	pol := d.newPolicy(cfg.MemoryPath, opts, chooser.Choose)
 	res, err := missionhost.RunWorker(ctx, host.Engine(), ma.id, world, pol, missionhost.WorkerOptions{MaxSteps: ma.steps, Progress: d.stderr, Follow: ma.follow, Pace: ma.pace})
 	counts, _ := json.Marshal(world.Counts())
 	_, _ = fmt.Fprintf(d.stderr, "pawn-worker: mission_model_calls %d\n", chooser.Calls())

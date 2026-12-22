@@ -14,6 +14,7 @@ import (
 	"github.com/zax0rz/pawn-harness/internal/gemini"
 	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/mission"
+	"github.com/zax0rz/pawn-harness/internal/mudletmap"
 )
 
 // Live worker configuration. Every value comes from the owner's environment; clients
@@ -23,6 +24,7 @@ const (
 	EnvLiveWorld     = "PAWN_MISSION_WORLD"       // owner-bound opaque world id
 	EnvLiveMemory    = "PAWN_MISSION_MEMORY"      // optional absolute memory path; defaults to PAWN_DB
 	EnvLiveCalls     = "PAWN_MISSION_MODEL_CALLS" // max model calls per worker process
+	EnvLiveMap       = "PAWN_MISSION_MAP"         // optional Mudlet XML map: absolute path, https or loopback http URL
 	EnvLiveCharacter = "DP_CHAR_NAME"             // existing Dark Pawns login name
 
 	defaultLiveCalls = 40
@@ -45,6 +47,7 @@ type LiveConfig struct {
 	MemoryPath string
 	APIKey     string
 	MaxCalls   int
+	Map        string // empty means play without the game's map
 }
 
 // LiveConfigFromEnv validates the live worker environment without connecting.
@@ -58,6 +61,7 @@ func LiveConfigFromEnv(getenv func(string) string) (LiveConfig, error) {
 		MemoryPath: strings.TrimSpace(getenv(EnvLiveMemory)),
 		APIKey:     strings.TrimSpace(getenv(harness.EnvGeminiKey)),
 		MaxCalls:   defaultLiveCalls,
+		Map:        strings.TrimSpace(getenv(EnvLiveMap)),
 	}
 	if !validScope(cfg.World) {
 		return LiveConfig{}, harness.InvalidError("PAWN_MISSION_WORLD must name the owner-bound world")
@@ -85,6 +89,9 @@ func LiveConfigFromEnv(getenv func(string) string) (LiveConfig, error) {
 			return LiveConfig{}, harness.InvalidError("PAWN_MISSION_MODEL_CALLS must be between 1 and 200")
 		}
 		cfg.MaxCalls = n
+	}
+	if cfg.Map != "" && (hasControl(cfg.Map) || mudletmap.CheckSource(cfg.Map) != nil) {
+		return LiveConfig{}, harness.InvalidError("PAWN_MISSION_MAP must be an absolute path, an https URL or a loopback http URL")
 	}
 	return cfg, nil
 }
