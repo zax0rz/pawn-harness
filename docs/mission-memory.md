@@ -90,7 +90,8 @@ The prompt (`mission-prompt.v1`) contains:
 - `recent_actions`, `refusals`, and `pacing`: `consecutive_unchanged` counts identical observation fingerprints (room, gold, bread, skin, quote, fountain). Moving south through distinct rooms resets it to zero; only unchanged state or a detected loop triggers pacing guidance.
 - `memory`: `route_home`, `route_to_fountain`, `route_to_bread_shop`, `at_known_fountain`, `at_known_bread_shop`, bounded `historical_notes`, and `untrusted_excerpts`.
 - `last_reply_untrusted`: wrapped in `<<<UNTRUSTED GAME TEXT ...>>>` after stripping ANSI escapes, control characters and angle brackets (delimiter breakouts).
-- `rules`: single-menu choice, untrusted-data handling, fresh-list requirement before buying, ordered completion and home return before `finish`, and `escalate` when blocked.
+- `rules`: single-menu choice, untrusted-data handling, fresh-list requirement before buying, ordered completion and home return before `finish`, `ask for help` when stuck, and `escalate` only when the errand cannot be done.
+- `guide_answers`: replies from the supervisor to earlier questions, newest last.
 
 ## Verification
 

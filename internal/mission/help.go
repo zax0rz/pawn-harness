@@ -1,0 +1,97 @@
+package mission
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// helpQuestion states what a supervisor needs to answer. The decision model
+// only picks options, so the question is built from the mission's own record.
+// Room and exit names are game text.
+func helpQuestion(row *missionRow) string {
+	p, o := row.Progress, *row.Current
+	water, bread := "fill the water skin", "buy one loaf of bread"
+	first, second := water, bread
+	firstDone, secondDone := p.WaterAt != 0, p.BreadAt != 0
+	if row.Spec.Goal == GoalBreadWater {
+		first, second, firstDone, secondDone = bread, water, secondDone, firstDone
+	}
+	task := "return to the start and finish"
+	switch {
+	case !firstDone:
+		task = first
+	case !secondDone:
+		task = second
+	}
+	exits := make([]string, 0, len(o.Exits))
+	for _, e := range o.Exits {
+		exits = append(exits, e.Direction)
+	}
+	if len(exits) == 0 {
+		exits = append(exits, "none seen")
+	}
+	loaves := "no bread"
+	if o.Bread > 0 {
+		loaves = fmt.Sprintf("%d bread", o.Bread)
+	}
+	q := fmt.Sprintf("Stuck trying to %s. In: %s. Exits: %s. Carrying: %d coins, %s, water skin %s.",
+		task, sanitizeText(o.Room, 80), strings.Join(exits, ", "), o.Gold, loaves, o.Skin)
+	if recent := tail(row.History, helpRecentCount); len(recent) > 0 {
+		q += " Last tried: " + strings.Join(recent, "; ") + "."
+	}
+	return sanitizeText(q, maxQuestionRunes)
+}
+
+// Answer gives the waiting character its supervisor's reply and resumes the
+// mission. Repeating the last answer changes nothing. It never acts in the
+// world.
+func (s *Store) Answer(ctx context.Context, id, text string) (Status, error) {
+	if err := validateID(id); err != nil {
+		return Status{}, err
+	}
+	text = sanitizeText(text, 0)
+	if text == "" || utf8.RuneCountInString(text) > MaxAnswerRunes {
+		return Status{}, Invalid(fmt.Sprintf("answer must be 1 to %d characters", MaxAnswerRunes))
+	}
+	var status Status
+	err := s.write(ctx, func(conn *sql.Conn) error {
+		row, err := loadMission(ctx, conn, id)
+		if err != nil {
+			return err
+		}
+		if row == nil {
+			return ErrNotFound
+		}
+		status = row.status()
+		n := len(row.Progress.Help)
+		if !status.NeedsHelp() || n == 0 {
+			if row.State == StateActive && n > 0 && row.Progress.Help[n-1].Answer == text {
+				return nil
+			}
+			return newError(CodeConflict, ErrNoQuestion.Message, ErrNoQuestion)
+		}
+		now := s.now()
+		events := []Event{{Kind: KindControl, Action: actionAnswer, Reason: text, Step: row.Steps}}
+		row.Progress.Help[n-1].Answer = text
+		row.State, row.Reason = StateActive, ""
+		if now.After(row.Spec.Deadline) {
+			events = append(events, exhaust(row, "deadline")...)
+		}
+		row.Revision++
+		if err := saveMission(ctx, conn, row, now); err != nil {
+			return err
+		}
+		if err := appendEvents(ctx, conn, row, events, now); err != nil {
+			return err
+		}
+		status = row.status()
+		return nil
+	})
+	if err != nil {
+		return Status{}, err
+	}
+	return status, nil
+}

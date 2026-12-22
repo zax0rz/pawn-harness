@@ -32,6 +32,7 @@ const (
 	defaultEventPage = 100
 	maxEventPage     = 500
 	maxTextRunes     = 160
+	maxHelpRunes     = 420
 	maxIDLen         = 128
 	maxWaitMS        = 30000
 	longPollInterval = 250 * time.Millisecond
@@ -42,6 +43,7 @@ type Engine interface {
 	Start(ctx context.Context, spec mission.Spec) (mission.Status, error)
 	Get(ctx context.Context, id string) (mission.Status, error)
 	Control(ctx context.Context, id, verb string) (mission.Status, error)
+	Answer(ctx context.Context, id, text string) (mission.Status, error)
 	Events(ctx context.Context, id string, after int64) ([]mission.Event, error)
 	Step(ctx context.Context, id string, w mission.World, p mission.Policy) (mission.Status, error)
 }
@@ -178,6 +180,18 @@ type PublicStatus struct {
 	Cursor    int64              `json:"cursor"`
 	Start     *PublicObservation `json:"start,omitempty"`
 	Current   *PublicObservation `json:"current,omitempty"`
+	// NeedsHelp is true while the last question in Help waits for an answer.
+	NeedsHelp bool         `json:"needs_help"`
+	Help      []PublicHelp `json:"help,omitempty"`
+}
+
+// PublicHelp is one question from the character. Question quotes game text,
+// which is untrusted.
+type PublicHelp struct {
+	Step     int    `json:"step"`
+	Question string `json:"question"`
+	Answer   string `json:"answer,omitempty"`
+	AskedAt  string `json:"asked_at"`
 }
 
 // PublicEvent is a client-safe event.
@@ -436,6 +450,13 @@ func Project(st mission.Status) PublicStatus {
 	if !st.Spec.Deadline.IsZero() {
 		ps.Deadline = st.Spec.Deadline.UTC().Format(time.RFC3339)
 	}
+	ps.NeedsHelp = st.NeedsHelp()
+	for _, q := range st.Help {
+		ps.Help = append(ps.Help, PublicHelp{
+			Step: q.Step, Question: boundText(q.Question, keys, maxHelpRunes), Answer: boundText(q.Answer, keys, maxHelpRunes),
+			AskedAt: q.AskedAt.UTC().Format(time.RFC3339),
+		})
+	}
 	ps.Start = projectObs(st.Start, st.Start.RoomKey, keys)
 	ps.Current = projectObs(st.Current, st.Start.RoomKey, keys)
 	return ps
@@ -478,7 +499,9 @@ func projectObs(o mission.Observation, startKey string, keys []string) *PublicOb
 }
 
 // cleanText strips control and escape sequences, redacts private keys and bounds length.
-func cleanText(s string, keys []string) string {
+func cleanText(s string, keys []string) string { return boundText(s, keys, maxTextRunes) }
+
+func boundText(s string, keys []string, limit int) string {
 	if s == "" {
 		return ""
 	}
@@ -503,9 +526,9 @@ func cleanText(s string, keys []string) string {
 		}
 	}
 	out = strings.Join(strings.Fields(out), " ")
-	if utf8.RuneCountInString(out) > maxTextRunes {
+	if utf8.RuneCountInString(out) > limit {
 		r := []rune(out)
-		out = string(r[:maxTextRunes]) + "…"
+		out = string(r[:limit]) + "…"
 	}
 	return out
 }

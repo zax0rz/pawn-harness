@@ -84,7 +84,7 @@ func (e *Engine) Control(_ context.Context, id, verb string) (mission.Status, er
 		if m.st.State != "paused" && m.st.State != "takeover" {
 			return mission.Status{}, errors.New("conflict: not paused")
 		}
-		m.st.State = "active"
+		m.st.State, m.st.Reason = "active", ""
 	case "stop":
 		m.st.State = "stopped"
 	case "takeover":
@@ -93,6 +93,24 @@ func (e *Engine) Control(_ context.Context, id, verb string) (mission.Status, er
 		return mission.Status{}, errors.New("invalid verb")
 	}
 	e.add(m, "control", verb, "", nil)
+	return m.st, nil
+}
+
+// Answer implements missionhost.Engine.
+func (e *Engine) Answer(_ context.Context, id, text string) (mission.Status, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m, ok := e.missions[id]
+	if !ok {
+		return mission.Status{}, errors.New("mission not found")
+	}
+	if !m.st.NeedsHelp() {
+		return mission.Status{}, errors.New("conflict: mission is not waiting for an answer")
+	}
+	m.st.Help = append([]mission.Help(nil), m.st.Help...)
+	m.st.Help[len(m.st.Help)-1].Answer = text
+	m.st.State, m.st.Reason = "active", ""
+	e.add(m, "control", "answer", text, nil)
 	return m.st, nil
 }
 
@@ -138,8 +156,8 @@ func (e *Engine) Step(ctx context.Context, id string, w mission.World, p mission
 	for _, x := range obs.Exits {
 		opts = append(opts, "move "+x.Direction)
 	}
-	opts = append(opts, "list", "buy bread", "fill skin fountain", "help fill", "help buy", "look", "wait", "escalate", "finish")
-	choice, err := p.Choose(ctx, mission.Request{ID: id, Spec: m.st.Spec, Start: m.st.Start, Current: obs, Steps: m.st.Steps, Spent: m.st.Spent, Options: opts, History: append([]string(nil), m.history...)})
+	opts = append(opts, "list", "buy bread", "fill skin fountain", "help fill", "help buy", "look", "wait", "ask for help", "escalate", "finish")
+	choice, err := p.Choose(ctx, mission.Request{ID: id, Spec: m.st.Spec, Start: m.st.Start, Current: obs, Steps: m.st.Steps, Spent: m.st.Spent, Help: m.st.Help, Options: opts, History: append([]string(nil), m.history...)})
 	if err != nil {
 		return m.st, err
 	}
@@ -155,6 +173,11 @@ func (e *Engine) Step(ctx context.Context, id string, w mission.World, p mission
 			return m.st, nil
 		}
 		e.add(m, "terminal", choice, "completed", &obs)
+		return m.st, nil
+	case "ask for help":
+		m.st.State, m.st.Reason = "paused", mission.ReasonHelp
+		m.st.Help = append(m.st.Help, mission.Help{Step: m.st.Steps, Question: "Stuck."})
+		e.add(m, "control", choice, "Stuck.", nil)
 		return m.st, nil
 	case "escalate":
 		m.st.State = "escalated"

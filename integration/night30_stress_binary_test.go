@@ -366,7 +366,7 @@ func TestNight30StressBinaryAccess(t *testing.T) {
 		if n := count(e.withEnv("PAWN_MISSION", "")); n != 0 {
 			t.Fatalf("%d mission tools without opt-in", n)
 		}
-		if n := count(e); n != 7 {
+		if n := count(e); n != 8 {
 			t.Fatalf("%d mission tools with opt-in", n)
 		}
 	})

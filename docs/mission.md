@@ -22,6 +22,8 @@ Every operation reads one JSON object and writes one JSON line, with the same ex
 | `mission.assign` | `world`, `character`, `goal`, `max_steps`, `max_spend`, `deadline` | Starts a mission. Never touches the game. |
 | `mission.status` | `id` | Persisted state, progress, limits and `cursor`. |
 | `mission.events` | `id`, `after`, optional `limit` (default 100, max 500), optional `wait_ms` (max 30000) | Events with `seq > after`, in order. With `wait_ms`, an empty page waits up to that long for the next event unless the mission is terminal. |
+| `mission.answer` | `id`, `text` (1–400 characters) | Answers the open question and resumes the mission. `conflict` when no question is open. |
+| `mission.wait` | `id`, optional `timeout_s` (default 3600, max 86400), optional `stall_s` (default 300) | CLI only. Blocks until the mission needs attention, then prints `why` and the status. |
 | `mission.pause` | `id` | `active` → `paused`. The worker dispatches nothing while paused. |
 | `mission.resume` | `id` | `paused` → `active`, or hands back after `takeover`. Dispatches nothing itself. |
 | `mission.stop` | `id` | Ends the mission (`stopped`). |
@@ -30,6 +32,26 @@ Every operation reads one JSON object and writes one JSON line, with the same ex
 Assign rules: `world` and `character` are opaque printable identifiers of at most 128 bytes and the mission is bound to exactly that pair. `goal` is `water-bread` or `bread-water`. `max_steps` counts decisions (1–500). `max_spend` is in game coins (0–100000). `deadline` is an absolute RFC 3339 UTC time ending in `Z`, in the future and at most 7 days ahead.
 
 States: `active`, `paused`, `takeover` and `unknown` are open. `completed`, `stopped`, `exhausted` and `escalated` are terminal (`terminal: true`). `unknown` means a dispatched command's outcome could not be verified. The store will not dispatch again until a human takes over.
+
+### Asking for help
+
+The player can choose `ask for help`. This pauses the mission with reason `asked for help` and sets `needs_help` in the status. The decision model only picks options, so the store writes the question from its own record: the unfinished task, room, exits, what is carried and the last few actions. Room names in it are game text, so treat them as untrusted data.
+
+`mission.answer` stores the reply, resumes the mission and shows the reply to the player in every later decision. A repeated answer changes nothing. `resume` continues without an answer, and `takeover` lets a person handle it by hand. A mission allows three questions. Asking costs a step and is not offered on the last one. `escalate` still ends the mission.
+
+A paused character stays where it is. The mission deadline keeps running. Only a worker started with `--mission-follow` is still there to act on the answer. Otherwise launch another.
+
+### Being woken
+
+`mission.wait` lets a supervisor stop paying attention:
+
+```sh
+echo '{"id":"ID"}' | PAWN_MISSION=1 PAWN_DB=/abs/pawn.db pawn mission.wait --json
+```
+
+It reads the store every 500 ms and exits with one JSON line. `why` is `needs_help`, `ended`, `not_active`, `deadline`, `stalled` or `timeout`. `stalled` means the mission is active but nothing was recorded for `stall_s`, for example because its worker died. The command keeps no state, so one started late still reports a question that is open.
+
+An agent whose host resumes it when a background command exits can start `mission.wait` in the background and end its turn. After answering, it starts another. This needs no MCP push support. The host must stay running. MCP clients without such a host can poll `mission.events` with `wait_ms`.
 
 ### Cursor semantics
 
@@ -69,7 +91,7 @@ Run it detached with your own process tool, for example `setsid -f pawn-worker �
 | `PAWN_GEMINI_API_KEY` | Decision key. |
 | `PAWN_MISSION_MODEL_CALLS` | Model calls per worker process, 1–200 (default 40). |
 
-Before connecting, the worker checks that the mission's `world` equals `PAWN_MISSION_WORLD` and `character` equals `DP_CHAR_NAME`. A mismatch exits `denied`. The live mode cannot be combined with `PAWN_OBJECTIVE_DP`, `PAWN_OBJECTIVE_WORLD` or `PAWN_DP_WORKER`. Before each model call the chooser checks the menu against the stable option grammar: `move <direction>`, `list`, `buy bread`, `fill skin fountain`, `help fill`, `help buy`, `look`, `wait`, `escalate` and `finish`. Any other option rejects the whole menu. It also bounds the prompt to 16 KiB and the call to 30 seconds and enforces the call budget. An answer outside the menu is an error and is not dispatched. The world also checks the logged-in character and refuses a purchase above the remaining coin budget, in addition to the store's guards. Stderr reports `mission_model_calls N` and `dp_mission_commands` with separate counts of game commands and verification probes ([mission-world.md](mission-world.md)).
+Before connecting, the worker checks that the mission's `world` equals `PAWN_MISSION_WORLD` and `character` equals `DP_CHAR_NAME`. A mismatch exits `denied`. The live mode cannot be combined with `PAWN_OBJECTIVE_DP`, `PAWN_OBJECTIVE_WORLD` or `PAWN_DP_WORKER`. Before each model call the chooser checks the menu against the stable option grammar: `move <direction>`, `list`, `buy bread`, `fill skin fountain`, `help fill`, `help buy`, `look`, `wait`, `ask for help`, `escalate` and `finish`. Any other option rejects the whole menu. It also bounds the prompt to 16 KiB and the call to 30 seconds and enforces the call budget. An answer outside the menu is an error and is not dispatched. The world also checks the logged-in character and refuses a purchase above the remaining coin budget, in addition to the store's guards. Stderr reports `mission_model_calls N` and `dp_mission_commands` with separate counts of game commands and verification probes ([mission-world.md](mission-world.md)).
 
 ## Offline demo
 
@@ -86,4 +108,4 @@ These tests need the mission store. A tree without it skips them with an explici
 - The synthetic `oracle` policy knows its layout. It does not measure memory or model behavior. The `memento` chooser follows memory routes literally. Its counts show that memory is recalled and scoped, not that a model would use it well. On the `loop` layout a memory-guided mission took more steps than the fixture.
 - A worker killed while it holds the step lease (for example SIGKILL mid-step) blocks other workers with `conflict` until the 2-minute lease expires. The store then reconciles from fresh observations and never repeats an unresolved purchase.
 - Workers run on explicit invocation only. There is no scheduler or supervisor that restarts a crashed worker. Run the worker again and the store reconciles from fresh observations.
-- Clients watch with `mission.events` and `wait_ms`, a bounded long poll that checks the store every 250 ms. There are no MCP push notifications.
+- Clients watch with `mission.events` and `wait_ms`, a bounded long poll that checks the store every 250 ms. There are no MCP push notifications. See [Being woken](#being-woken) for a command that exits when help is needed.

@@ -59,6 +59,8 @@ var (
 	ErrTerminal = newError(CodeConflict, "mission is terminal", nil)
 	// ErrNotActive: the control verb does not apply to the mission's current state.
 	ErrNotActive = newError(CodeConflict, "mission is not in a state that allows this verb", nil)
+	// ErrNoQuestion: Answer needs a mission that is waiting for help.
+	ErrNoQuestion = newError(CodeConflict, "mission is not waiting for an answer", nil)
 	// ErrUnresolved: a dispatched command has an unresolved outcome; take over before resuming.
 	ErrUnresolved = newError(CodeConflict, "mission has an unresolved command outcome", nil)
 )
