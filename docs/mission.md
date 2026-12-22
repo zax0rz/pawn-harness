@@ -89,9 +89,25 @@ Run it detached with your own process tool, for example `setsid -f pawn-worker â
 | `DP_CHAR_NAME`, `DP_CHAR_PASS`, `DP_HOST=127.0.0.1`, `DP_PORT`, `PAWN_DP_MCP` | Existing Dark Pawns session configuration ([darkpawns.md](darkpawns.md)). |
 | `PAWN_MISSION_MEMORY` | Optional absolute path for the character's mission memory. Defaults to `PAWN_DB`, where memory uses its own tables. |
 | `PAWN_GEMINI_API_KEY` | Decision key. |
+| `PAWN_MISSION_MAP` | Optional map from the game. See [The game's own map](#the-games-own-map). |
 | `PAWN_MISSION_MODEL_CALLS` | Model calls per worker process, 1â€“200 (default 40). |
 
 Before connecting, the worker checks that the mission's `world` equals `PAWN_MISSION_WORLD` and `character` equals `DP_CHAR_NAME`. A mismatch exits `denied`. The live mode cannot be combined with `PAWN_OBJECTIVE_DP`, `PAWN_OBJECTIVE_WORLD` or `PAWN_DP_WORKER`. Before each model call the chooser checks the menu against the stable option grammar: `move <direction>`, `list`, `buy bread`, `fill skin fountain`, `help fill`, `help buy`, `look`, `wait`, `ask for help`, `escalate` and `finish`. Any other option rejects the whole menu. It also bounds the prompt to 16 KiB and the call to 30 seconds and enforces the call budget. An answer outside the menu is an error and is not dispatched. The world also checks the logged-in character and refuses a purchase above the remaining coin budget, in addition to the store's guards. Stderr reports `mission_model_calls N` and `dp_mission_commands` with separate counts of game commands and verification probes ([mission-world.md](mission-world.md)).
+
+#### The game's own map
+
+Some MUDs publish a map for Mudlet players. `PAWN_MISSION_MAP` gives the character the same one. Set it to an absolute path, an `https` URL or a loopback `http` URL of a Mudlet XML map. A Dark Pawns server makes one from its live world at `/darkpawns-map.xml`.
+
+Leave it unset to have the character explore. That is the default, and it is more fun to watch.
+
+With a map, each decision includes a `game_map` block: the name behind each exit, the other named places in the same area with the number of moves and the first direction, and the way back to the start room. The harness works out the routes, like clicking on a room in Mudlet. The player still chooses every move from the usual menu, and the map never adds an option.
+
+- The map is matched by the room number the game sends. In a dark room, or a room the map does not have, there is no `game_map` block.
+- Room numbers never reach the model. Names from the map are untrusted text, cleaned like other game text.
+- Exits marked hidden are ignored. So are exits with a door, because a map cannot say whether the door is open.
+- A map does not mark danger, and it does not say what a room contains. Water and shops have to be recognized by name or found.
+- When a repeated name such as a street appears, only the nearest one is listed. The far end of a very large area is left out to keep the prompt small.
+- If the map cannot be loaded, the worker exits before logging in. When it loads, stderr reports `mission_map rooms=N`. Report runs with and without a map separately.
 
 ## Offline demo
 

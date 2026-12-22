@@ -157,7 +157,11 @@ func (e *Engine) Step(ctx context.Context, id string, w mission.World, p mission
 		opts = append(opts, "move "+x.Direction)
 	}
 	opts = append(opts, "list", "buy bread", "fill skin fountain", "help fill", "help buy", "look", "wait", "ask for help", "escalate", "finish")
-	choice, err := p.Choose(ctx, mission.Request{ID: id, Spec: m.st.Spec, Start: m.st.Start, Current: obs, Steps: m.st.Steps, Spent: m.st.Spent, Help: m.st.Help, Options: opts, History: append([]string(nil), m.history...)})
+	req := mission.Request{ID: id, Spec: m.st.Spec, Start: m.st.Start, Current: obs, Steps: m.st.Steps, Spent: m.st.Spent, Help: m.st.Help, Options: opts, History: append([]string(nil), m.history...)}
+	// Like the store, stay readable while the policy decides.
+	e.mu.Unlock()
+	choice, err := p.Choose(ctx, req)
+	e.mu.Lock()
 	if err != nil {
 		return m.st, err
 	}

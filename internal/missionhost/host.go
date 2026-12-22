@@ -6,6 +6,8 @@ package missionhost
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/mission"
+	"github.com/zax0rz/pawn-harness/internal/mudletmap"
 )
 
 const (
@@ -322,6 +325,35 @@ func (h *Host) events(ctx context.Context, id string, after int64) ([]mission.Ev
 		return a.AuditEvents(ctx, id, after)
 	}
 	return h.eng.Events(ctx, id, after)
+}
+
+// Locate returns a function that names the mission's current and start rooms with
+// opaque keys. A key is stable for one world and character, so remembered routes
+// carry over between missions, and it does not reveal the game's own room key.
+func (h *Host) Locate(id string) func(context.Context) (here, start string, ok bool) {
+	return func(ctx context.Context) (string, string, bool) {
+		st, err := h.status(ctx, id)
+		if err != nil || st.Current.RoomKey == "" || st.Start.RoomKey == "" {
+			return "", "", false
+		}
+		opaque := func(key string) string {
+			sum := sha256.Sum256([]byte(st.Spec.Scope.World + "\x00" + st.Spec.Scope.Character + "\x00" + key))
+			return "room_" + hex.EncodeToString(sum[:8])
+		}
+		return opaque(st.Current.RoomKey), opaque(st.Start.RoomKey), true
+	}
+}
+
+// GameMap returns a function that looks at m from the mission's current room. It
+// places the character with the private room keys and returns names only.
+func (h *Host) GameMap(id string, m *mudletmap.Map) func(context.Context) (mudletmap.View, bool) {
+	return func(ctx context.Context) (mudletmap.View, bool) {
+		st, err := h.status(ctx, id)
+		if err != nil {
+			return mudletmap.View{}, false
+		}
+		return m.From(st.Current.RoomKey, st.Start.RoomKey)
+	}
 }
 
 // Events returns a bounded page of client-safe events after a cursor.

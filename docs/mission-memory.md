@@ -22,6 +22,8 @@ func harness.NewMissionPolicy(
 | `DisableDecay bool` | Negative control: recall without aging (expired topology remains routable). |
 | `QuoteTTL time.Duration` | Lifetime of a remembered shop quote (default 10m). |
 | `MapTTL time.Duration` | Confidence window for unvisited rooms/edges (default 30d). |
+| `Locate func(ctx) (here, start string, ok bool)` | Opaque keys for the current and start rooms, used instead of blank ones. The live worker sets it. |
+| `GameMap func(ctx) (mudletmap.View, bool)` | The game's own map seen from the current room, names only. |
 
 Memory uses separate `mission_memory_scopes`, `mission_memory_facts`, and `mission_memory_dreams` tables on the explicit `memoryPath`. It never modifies `schema_meta` or `PRAGMA user_version`, so it shares a SQLite file safely with `harness.OpenStore` and `mission.Open`. An empty `memoryPath` uses an ephemeral in-process SQLite database; no global config or environment path is consulted.
 
@@ -29,7 +31,8 @@ Memory uses separate `mission_memory_scopes`, `mission_memory_facts`, and `missi
 
 - Every record is keyed by the exact opaque `(Scope.World, Scope.Character)`. Empty, padded or control-character scopes are rejected. No cross-character or cross-world fallback exists, including after restart, correction, warm-seeding or dreaming.
 - `Observation.RoomKey` is private verification data. It keys the in-memory/SQLite `travelMap` and fact rows, has `json:"-"` on exported facts, and is never included in prompts, `RouteStep` values or dream payloads. Rooms are shown to the policy only by visible name (untrusted label) and a sequential character-local alias (`place_1`, `place_2`, ...).
-- `mission.Store` blanks `RoomKey` in `Request` before calling the policy. When `RoomKey` is blank, the policy derives a private local map key (`pub_*`) **solely from public observation data**: visible room name plus the sorted set of visible exit directions and exit signs. Same-name rooms with different exits/signs (such as two `Long Hall` rooms) therefore remain distinct without any hidden ID, and missing room names still return an error.
+- `mission.Store` blanks `RoomKey` in `Request` before calling the policy. When `RoomKey` is blank and `Locate` is not set, the policy derives a private local map key (`pub_*`) **solely from public observation data**: visible room name plus the sorted set of visible exit directions and exit signs. Same-name rooms with different exits/signs (such as two `Long Hall` rooms) therefore remain distinct without any hidden ID, and missing room names still return an error. Rooms that look exactly alike, such as stretches of one road, count as one room in this mode, so a walk along them reads as standing still.
+- The live worker avoids that with `Locate`. The host hashes the room number the game sends, with the world and character, into a `room_*` key. The model still sees only names and `place_N` labels. Routes a character learned under `pub_*` keys are not reused by the live worker, so it learns them again.
 - Fountains and bread sources are learned **only** from real evidence: `Observation.Fountain == true`, a positive `Observation.Price` from a same-room shop listing, or a verified bread increase on the observation that directly follows a `buy bread` decision in the same room. Rooms the bread is later carried through are not bread sources.
 - `Request.History` entries come from the store and may carry an outcome note (`move north (no movement)`, `buy bread (bought for 6)`, `list (price 6)`). The policy maps a noted entry back to its option before attributing moves, refusals and purchases. Entries for commands that never reached the world (`(blocked: ...)`, `(not sent)`, `invalid option`) are not treated as sent. Room names, help text and dream lessons never establish a fountain or shop.
 - A remembered price is **never** a live quote. `current.fresh_bread_quote` reflects only the current verified observation (`0` = no valid quote). Prior listings appear solely in `memory.historical_notes` with observation time, expiry state and an instruction to `list` again before buying.
@@ -91,6 +94,7 @@ The prompt (`mission-prompt.v1`) contains:
 - `memory`: `route_home`, `route_to_fountain`, `route_to_bread_shop`, `at_known_fountain`, `at_known_bread_shop`, bounded `historical_notes`, and `untrusted_excerpts`.
 - `last_reply_untrusted`: wrapped in `<<<UNTRUSTED GAME TEXT ...>>>` after stripping ANSI escapes, control characters and angle brackets (delimiter breakouts).
 - `rules`: single-menu choice, untrusted-data handling, fresh-list requirement before buying, ordered completion and home return before `finish`, `ask for help` when stuck, and `escalate` only when the errand cannot be done.
+- `game_map`: optional. The game's own map seen from the current room ([mission.md](mission.md#the-games-own-map)).
 - `guide_answers`: replies from the supervisor to earlier questions, newest last.
 
 ## Verification

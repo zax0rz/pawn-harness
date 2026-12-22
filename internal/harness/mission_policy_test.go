@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zax0rz/pawn-harness/internal/mission"
+	"github.com/zax0rz/pawn-harness/internal/mudletmap"
 )
 
 var missionTestOptions = []string{
@@ -656,5 +658,61 @@ func TestMissionPolicyShowsGuideAnswers(t *testing.T) {
 	}
 	if got := calls[0].prompt.GuideAnswers; !slices.Equal(got, []missionPromptHelp{{Step: 3, Question: "Stuck.", Answer: "Go south."}}) {
 		t.Fatalf("guide answers = %+v", got)
+	}
+}
+
+func TestMissionPolicyShowsGameMap(t *testing.T) {
+	var xml strings.Builder
+	xml.WriteString(`<map><rooms><room id="8004" area="1" title="Temple"><exit direction="south" target="8010"/></room>`)
+	// A long street, so the map has to be cut to fit the prompt.
+	for i := 8010; i < 8200; i++ {
+		fmt.Fprintf(&xml, `<room id="%d" area="1" title="Shop %s &lt;x&gt; %d"><exit direction="north" target="%d"/><exit direction="south" target="%d"/></room>`, i, strings.Repeat("y", 40), i-8009, i-1, i+1)
+	}
+	xml.WriteString(`<room id="8009" area="1" title="Alley"><exit direction="up" target="8004"/></room></rooms></map>`)
+	m, err := mudletmap.Parse(strings.NewReader(xml.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := roomObs("", "Temple", 20, mission.Exit{Direction: "south", Name: "Street"})
+	here := roomObs("", "Street", 20, mission.Exit{Direction: "north", Name: "Alley"})
+	at := func(room string) func(context.Context) (mudletmap.View, bool) {
+		return func(context.Context) (mudletmap.View, bool) { return m.From(room, "8004") }
+	}
+	choose := func(look func(context.Context) (mudletmap.View, bool)) (missionPrompt, string) {
+		var calls []capturedCall
+		p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{GameMap: look}, captureChoose(&calls, "look"))
+		req := mission.Request{ID: "run-1", Spec: testSpec("w1", "Alice", "water-bread"), Start: home, Current: here, Options: missionTestOptions}
+		if _, err := p.Choose(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(calls[0].prompt)
+		return calls[0].prompt, string(raw)
+	}
+
+	p, raw := choose(at("8010"))
+	g := p.GameMap
+	if g == nil || g.StartRoom == nil || *g.StartRoom != (mudletmap.Route{Moves: 2, First: "north"}) {
+		t.Fatalf("game map = %+v", g)
+	}
+	if len(g.Exits) != 2 || g.Exits[0] != (missionPromptExit{Direction: "north", Sign: "Alley"}) {
+		t.Fatalf("exits = %+v", g.Exits)
+	}
+	if len(g.Places) < 20 || len(g.Places) > 150 || g.Places[0].Moves != 1 || !slices.IsSortedFunc(g.Places, func(a, b mudletmap.Place) int { return a.Moves - b.Moves }) {
+		t.Fatalf("%d places, first %+v", len(g.Places), g.Places[0])
+	}
+	if b, _ := json.Marshal(g.Places); len(b) > maxMissionMapBytes+2 {
+		t.Fatalf("places take %d bytes", len(b))
+	}
+	if strings.Contains(g.Places[0].Name, "<") || strings.Contains(raw, "8010") || strings.Contains(raw, "8004") {
+		t.Fatal("prompt carries markup or a room number")
+	}
+	if !strings.Contains(p.Rules, "game_map") {
+		t.Fatal("rules do not explain the map")
+	}
+
+	for name, look := range map[string]func(context.Context) (mudletmap.View, bool){"no map": nil, "room not on the map": at("9999")} {
+		if p, raw := choose(look); p.GameMap != nil || strings.Contains(raw, "game_map") {
+			t.Errorf("%s: prompt mentions a map", name)
+		}
 	}
 }

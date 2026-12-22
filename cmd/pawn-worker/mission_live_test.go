@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,7 +73,7 @@ func TestLiveWorkerWiring(t *testing.T) {
 				choice, err := missionhost.OraclePolicy{Layout: layout}.Choose(context.Background(), last)
 				return gemini.Result{Choice: choice}, err
 			},
-			newPolicy: func(mem string, choose func(context.Context, string, []string) (string, error)) mission.Policy {
+			newPolicy: func(mem string, _ harness.MissionPolicyOptions, choose func(context.Context, string, []string) (string, error)) mission.Policy {
 				memory = mem
 				return mission.PolicyFunc(func(ctx context.Context, r mission.Request) (string, error) {
 					last = r
@@ -163,7 +164,7 @@ func TestLiveWorkerWithMissionPolicy(t *testing.T) {
 					choice, err := oracle.Choose(ctx, mission.Request{Spec: mission.Spec{Goal: goal}, Start: start, Current: cur, Options: opts})
 					return gemini.Result{Choice: choice}, err
 				},
-				newPolicy: harness.NewMissionPolicy,
+				newPolicy: newMissionPolicy,
 				stdout:    &out, stderr: &errb,
 			}
 			spec := mission.Spec{Scope: mission.Scope{World: "dp-local", Character: "Pip"}, MaxSpend: 10}
@@ -173,6 +174,43 @@ func TestLiveWorkerWithMissionPolicy(t *testing.T) {
 			final, _ := w.Observe(context.Background())
 			if code != 0 || res.Status.State != "completed" || final.Bread != 1 || final.Skin != "full" || final.RoomKey != start.RoomKey {
 				t.Fatalf("code %d %+v final %+v\n%s", code, res, final, errb.String())
+			}
+		})
+	}
+}
+
+// A map the owner asked for must load before the worker logs in, and reaches the policy.
+func TestLiveWorkerGameMap(t *testing.T) {
+	good := filepath.Join(t.TempDir(), "map.xml")
+	if err := os.WriteFile(good, []byte(`<map><rooms><room id="1" title="Temple"/></rooms></map>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, source string
+		code, rooms  int
+		connects     bool
+	}{
+		{"unset", "", 5, 0, true},
+		{"file", good, 5, 1, true},
+		{"missing file", good + ".gone", 5, 0, false},
+		{"bad source", "map.xml", 2, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := map[string]string{"PAWN_MISSION_LIVE": "1", "PAWN_MISSION_WORLD": "dp-local", "DP_CHAR_NAME": "Pip", "PAWN_GEMINI_API_KEY": "k-test", "PAWN_DB": filepath.Join(t.TempDir(), "pawn.db"), "PAWN_MISSION_MAP": c.source}
+			connected := false
+			var errb bytes.Buffer
+			d := liveDeps{
+				getenv: func(k string) string { return env[k] },
+				connect: func(context.Context, missionhost.LiveConfig, mission.Spec, int) (liveWorld, error) {
+					connected = true
+					return nil, harness.UnavailableError("no game in this test")
+				},
+				stdout: &bytes.Buffer{}, stderr: &errb,
+			}
+			spec := mission.Spec{Scope: mission.Scope{World: "dp-local", Character: "Pip"}}
+			code := runLiveWith(context.Background(), d, missionhost.New(missiontest.New(), time.Now), spec, 0, missionArgs{})
+			if code != c.code || connected != c.connects || strings.Contains(errb.String(), "mission_map rooms=1") != (c.rooms == 1) {
+				t.Fatalf("code %d connected %v stderr %q", code, connected, errb.String())
 			}
 		})
 	}
