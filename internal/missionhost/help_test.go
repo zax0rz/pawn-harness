@@ -12,11 +12,14 @@ import (
 	"github.com/zax0rz/pawn-harness/internal/mission"
 )
 
-// lost asks when no answer has arrived, then does what the answer says.
+// lost looks around until it may ask, then does what the answer says.
 func lost(layout SynthLayout) mission.Policy {
 	oracle := OraclePolicy{Layout: layout}
 	return mission.PolicyFunc(func(ctx context.Context, r mission.Request) (string, error) {
 		if len(r.Help) == 0 || r.Help[len(r.Help)-1].Answer == "" {
+			if !slices.Contains(r.Options, mission.OptAsk) {
+				return mission.OptLook, nil
+			}
 			return mission.OptAsk, nil
 		}
 		return oracle.Choose(ctx, r)

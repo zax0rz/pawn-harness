@@ -26,7 +26,7 @@ func askingMission(t *testing.T) (*Store, *fakeClock, *fakeWorld, Status) {
 	s, clock := newTestStore(t, t.TempDir()+"/m.db")
 	w := newFakeWorld()
 	st := mustStart(t, s, testSpec(GoalWaterBread, 20, 40, clock))
-	st = stepN(t, s, st.ID, w, newScript("move north", OptAsk), 2)
+	st = stepN(t, s, st.ID, w, newScript("move north", OptLook, OptLook, OptAsk), 4)
 	return s, clock, w, st
 }
 
@@ -41,7 +41,7 @@ func TestAskingPausesWithAQuestion(t *testing.T) {
 			t.Errorf("question lacks %q: %s", want, q.Question)
 		}
 	}
-	if strings.Contains(q.Question, "key-") || q.Answer != "" || q.Step != 2 {
+	if strings.Contains(q.Question, "key-") || q.Answer != "" || q.Step != 4 {
 		t.Errorf("question = %+v", q)
 	}
 	acts := w.actCalls
@@ -117,7 +117,7 @@ func TestAskingIsLimited(t *testing.T) {
 	w := newFakeWorld()
 	st := mustStart(t, s, testSpec(GoalWaterBread, 20, 40, clock))
 	for i := range MaxAsks {
-		if st = stepN(t, s, st.ID, w, newScript(OptAsk), 1); !st.NeedsHelp() {
+		if st = stepN(t, s, st.ID, w, newScript(OptLook, OptLook, OptAsk), 3); !st.NeedsHelp() {
 			t.Fatalf("ask %d: %+v", i+1, st)
 		}
 		if _, err := s.Answer(context.Background(), st.ID, "keep going"); err != nil {
@@ -135,15 +135,74 @@ func TestAskingIsLimited(t *testing.T) {
 func TestAskingIsNotOfferedOnTheLastStep(t *testing.T) {
 	s, clock := newTestStore(t, t.TempDir()+"/m.db")
 	spec := testSpec(GoalWaterBread, 20, 40, clock)
-	spec.MaxSteps = 2
+	spec.MaxSteps = 4
 	st := mustStart(t, s, spec)
 	var offered []bool
 	p := PolicyFunc(func(_ context.Context, r Request) (string, error) {
 		offered = append(offered, slices.Contains(r.Options, OptAsk))
 		return OptLook, nil
 	})
-	stepN(t, s, st.ID, newFakeWorld(), p, 2)
-	if !slices.Equal(offered, []bool{true, false}) {
+	stepN(t, s, st.ID, newFakeWorld(), p, 4)
+	if !slices.Equal(offered, []bool{false, false, true, false}) {
 		t.Fatalf("offered = %v", offered)
+	}
+}
+
+// tries is a mission deciding in one room with one exit.
+func tries(here, elsewhere int) *missionRow {
+	return &missionRow{Spec: Spec{MaxSteps: 70}, Current: &Observation{RoomKey: "here", Exits: []Exit{{Direction: "north"}}},
+		Progress: progress{Tries: map[string]int{"here": here, "there": elsewhere}}}
+}
+
+func TestAskingWaitsUntilHeHasTried(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		here, elsewhere int
+		want            bool
+	}{
+		{"start", 0, 0, false},
+		{"second time here", 1, 4, false},
+		{"third time here", 2, 0, true},
+		{"new ground, not long", 0, 14, false},
+		{"new ground, long", 0, 15, true},
+	} {
+		if got := tries(c.here, c.elsewhere).mayAsk(); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	trapped := tries(0, 0)
+	trapped.Current.Exits = nil
+	if !trapped.mayAsk() {
+		t.Error("no way out: not offered")
+	}
+}
+
+// A question or a finished task starts the count again, and pacing brings the
+// option back.
+func TestTryingStartsAgainAfterNews(t *testing.T) {
+	s, clock := newTestStore(t, t.TempDir()+"/m.db")
+	w := newFakeWorld()
+	st := mustStart(t, s, testSpec(GoalWaterBread, 60, 40, clock))
+	var offered []bool
+	play := func(actions ...string) {
+		t.Helper()
+		offered = nil
+		for _, a := range actions {
+			st = stepN(t, s, st.ID, w, PolicyFunc(func(_ context.Context, r Request) (string, error) {
+				offered = append(offered, slices.Contains(r.Options, OptAsk))
+				return a, nil
+			}), 1)
+		}
+	}
+	play("move north", "move south", "move north", "move south", OptAsk)
+	if !slices.Equal(offered, []bool{false, false, false, false, true}) || !st.NeedsHelp() {
+		t.Fatalf("pacing: %v %+v", offered, st)
+	}
+	if _, err := s.Answer(context.Background(), st.ID, "North, then west."); err != nil {
+		t.Fatal(err)
+	}
+	play("move north", "move west", OptLook, OptLook, OptFill, OptLook)
+	if !slices.Equal(offered, []bool{false, false, false, false, true, false}) || st.Current.Skin != SkinFull {
+		t.Fatalf("after an answer, then water: %v %+v", offered, st.Current)
 	}
 }

@@ -133,7 +133,10 @@ world or policy I/O.
    observation order) followed by `list, buy bread, fill skin fountain, help
    fill, help buy, look, wait, ask for help, escalate, finish`, the last 12
    history entries, and every question asked so far with its answer. `ask for
-   help` is left out after three questions and on the last step. `recall`
+   help` is left out after three questions, on the last step, and until the
+   character has made two decisions in the current room or 15 in all since the
+   start, the last question or the last finished task. With no visible exit it
+   is offered at once. `recall`
    follows `wait` when the observation says the character may use it, and is
    settled like a move.
 4. **Record.** A transaction fenced by the lease token and by the revision the

@@ -37,7 +37,9 @@ States: `active`, `paused`, `takeover` and `unknown` are open. `completed`, `sto
 
 The player can choose `ask for help`. This pauses the mission with reason `asked for help` and sets `needs_help` in the status. The decision model only picks options, so the store writes the question from its own record: the unfinished task, room, exits, what is carried and the last few actions. Room names in it are game text, so treat them as untrusted data.
 
-`mission.answer` stores the reply, resumes the mission and shows the reply to the player in every later decision. A repeated answer changes nothing. `resume` continues without an answer, and `takeover` lets a person handle it by hand. A mission allows three questions. Asking costs a step and is not offered on the last one. `escalate` still ends the mission.
+`mission.answer` stores the reply, resumes the mission and shows the reply to the player in every later decision. A repeated answer changes nothing. `resume` continues without an answer, and `takeover` lets a person handle it by hand. A mission allows three questions. Asking costs a step and is not offered on the last one.
+
+The option appears only once the character has tried and got nowhere: on the third decision in the same room, or after 15 decisions, counted from the start, the last question or the last finished task. With no visible exit it is offered at once. `escalate` still ends the mission.
 
 A paused character stays where it is. The mission deadline keeps running. Only a worker started with `--mission-follow` is still there to act on the answer. Otherwise launch another.
 
