@@ -92,9 +92,20 @@ Run it detached with your own process tool, for example `setsid -f pawn-worker â
 | `PAWN_MISSION_MEMORY` | Optional absolute path for the character's mission memory. Defaults to `PAWN_DB`, where memory uses its own tables. |
 | `PAWN_GEMINI_API_KEY` | Decision key. |
 | `PAWN_MISSION_MAP` | Optional map from the game. See [The game's own map](#the-games-own-map). |
+| `PAWN_MISSION_VIEW` | What the model is shown: `plain` (default) or `detailed`. See [What the player sees](#what-the-player-sees). |
 | `PAWN_MISSION_MODEL_CALLS` | Model calls per worker process, 1â€“200 (default 40). |
 
 Before connecting, the worker checks that the mission's `world` equals `PAWN_MISSION_WORLD` and `character` equals `DP_CHAR_NAME`. A mismatch exits `denied`. The live mode cannot be combined with `PAWN_OBJECTIVE_DP`, `PAWN_OBJECTIVE_WORLD` or `PAWN_DP_WORKER`. Before each model call the chooser checks the menu against the stable option grammar: `move <direction>`, `list`, `buy bread`, `fill skin fountain`, `help fill`, `help buy`, `look`, `wait`, `recall`, `ask for help`, `escalate` and `finish`. Any other option rejects the whole menu. It also bounds the prompt to 16 KiB and the call to 30 seconds and enforces the call budget. An answer outside the menu is an error and is not dispatched. The world also checks the logged-in character and refuses a purchase above the remaining coin budget, in addition to the store's guards. Stderr reports `mission_model_calls N` and `dp_mission_commands` with separate counts of game commands and verification probes ([mission-world.md](mission-world.md)).
+
+#### What the player sees
+
+By default each decision shows the model what a player would see: the room, its exits and signs, what the character carries, what the game last said, the supervisor's answers and the steps left. Below that is a log of every room and choice in this mission, with outcomes such as `list (price 3)` or `finish (blocked: not home)`. The view describes. It does not work out routes to places, tick off tasks or suggest an option. The menu and the guards are the same in both views.
+
+One line recalls the way the character walked here, for example `north 6, west 6, north`. It holds only what a player would remember: stepping back into the room just left takes that move off, and so does returning to a room whose name appears once on the way. Reaching a familiar room by another road among rooms with the same name is not pointed out. After a recall, or any other arrival without walking, the line starts again from there. It says how the character came, never which way to go.
+
+The log is stored with the character's memory, so it survives a worker restart. It keeps the starting room and the latest 99 lines.
+
+`PAWN_MISSION_VIEW=detailed` shows the JSON projection described in [mission-memory.md](mission-memory.md#prompt-projection), with remembered routes, notes from earlier missions and approved dream lessons. The plain view leaves those out for now. They are still recorded.
 
 #### The game's own map
 
@@ -102,9 +113,9 @@ Some MUDs publish a map for Mudlet players. `PAWN_MISSION_MAP` gives the charact
 
 Leave it unset to have the character explore. That is the default, and it is more fun to watch.
 
-With a map, each decision includes a `game_map` block: the name behind each exit, the other named places in the same area with the number of moves and the first direction, and the way back to the start room. The harness works out the routes, like clicking on a room in Mudlet. The player still chooses every move from the usual menu, and the map never adds an option.
+With a map, each decision includes what the map shows (a `game_map` block in the detailed view): the name behind each exit, the other named places in the same area with the number of moves and the first direction, and the way back to the start room. The harness works out the routes, like clicking on a room in Mudlet. The player still chooses every move from the usual menu, and the map never adds an option.
 
-- The map is matched by the room number the game sends. In a dark room, or a room the map does not have, there is no `game_map` block.
+- The map is matched by the room number the game sends. In a dark room, or a room the map does not have, the map is left out.
 - Room numbers never reach the model. Names from the map are untrusted text, cleaned like other game text.
 - Exits marked hidden are ignored. So are exits with a door, because a map cannot say whether the door is open.
 - A map does not mark danger, and it does not say what a room contains. Water and shops have to be recognized by name or found.

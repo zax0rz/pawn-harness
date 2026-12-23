@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zax0rz/pawn-harness/internal/gemini"
+	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/mission"
 	"github.com/zax0rz/pawn-harness/internal/missionhost"
 )
@@ -23,11 +24,12 @@ import (
 // wiring on the in-memory plumbing engine. The fake decision function plays from
 // world ground truth and fails on any prompt that names a private room key.
 func TestLiveWorkerWithMissionPolicyRealStore(t *testing.T) {
-	for _, goal := range []string{"water-bread", "bread-water"} {
-		t.Run(goal, func(t *testing.T) {
+	for _, run := range [][2]string{{"water-bread", ""}, {"bread-water", ""}, {"water-bread", "detailed"}} {
+		goal, view := run[0], run[1]
+		t.Run(goal+" "+view, func(t *testing.T) {
 			ctx := context.Background()
 			dbPath := filepath.Join(t.TempDir(), "pawn.db")
-			env := map[string]string{"PAWN_MISSION_LIVE": "1", "PAWN_MISSION_WORLD": "dp-local", "DP_CHAR_NAME": "Pip", "PAWN_GEMINI_API_KEY": "k-test", "PAWN_DB": dbPath}
+			env := map[string]string{"PAWN_MISSION_LIVE": "1", "PAWN_MISSION_WORLD": "dp-local", "DP_CHAR_NAME": "Pip", "PAWN_GEMINI_API_KEY": "k-test", "PAWN_DB": dbPath, "PAWN_MISSION_VIEW": view}
 			store, err := mission.Open(dbPath)
 			if err != nil {
 				t.Fatal(err)
@@ -56,7 +58,7 @@ func TestLiveWorkerWithMissionPolicyRealStore(t *testing.T) {
 				connect: func(context.Context, missionhost.LiveConfig, mission.Spec, int) (liveWorld, error) {
 					return recordingLiveWorld{fakeLiveWorld{SynthWorld: w, closed: &closes}, &acts}, nil
 				},
-				decide: func(ctx context.Context, key, input, _ string, crit map[string]string) (gemini.Result, error) {
+				decide: func(ctx context.Context, key, input, instructions string, crit map[string]string) (gemini.Result, error) {
 					decides++
 					cur, _ := w.Observe(ctx)
 					keys[cur.RoomKey] = true
@@ -65,8 +67,12 @@ func TestLiveWorkerWithMissionPolicyRealStore(t *testing.T) {
 							t.Errorf("prompt leaked a private room key")
 						}
 					}
-					if key != "k-test" || !json.Valid([]byte(input)) {
-						t.Errorf("decide got key %q valid-json %v", key, json.Valid([]byte(input)))
+					wantInstructions := harness.PlainMissionInstructions(goal)
+					if view == "detailed" {
+						wantInstructions = missionhost.LiveInstructions
+					}
+					if detailed := json.Valid([]byte(input)); key != "k-test" || detailed != (view == "detailed") || instructions != wantInstructions {
+						t.Errorf("decide got key %q, detailed %v, instructions %q", key, detailed, instructions)
 					}
 					opts := make([]string, 0, len(crit))
 					for k := range crit {
@@ -78,7 +84,7 @@ func TestLiveWorkerWithMissionPolicyRealStore(t *testing.T) {
 				newPolicy: newMissionPolicy,
 				stdout:    &out, stderr: &errb,
 			}
-			spec := mission.Spec{Scope: mission.Scope{World: "dp-local", Character: "Pip"}, MaxSpend: 10}
+			spec := mission.Spec{Scope: mission.Scope{World: "dp-local", Character: "Pip"}, Goal: goal, MaxSpend: 10}
 			code := runLiveWith(ctx, d, host, spec, 0, missionArgs{id: st.ID, world: "darkpawns"})
 			var res missionhost.WorkerResult
 			_ = json.Unmarshal(out.Bytes(), &res)
@@ -156,7 +162,7 @@ func TestLiveWorkerGameMapRealStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	dbPath := filepath.Join(dir, "pawn.db")
-	env := map[string]string{"PAWN_MISSION_LIVE": "1", "PAWN_MISSION_WORLD": "dp-local", "DP_CHAR_NAME": "Pip", "PAWN_GEMINI_API_KEY": "k-test", "PAWN_DB": dbPath, "PAWN_MISSION_MAP": mapPath}
+	env := map[string]string{"PAWN_MISSION_LIVE": "1", "PAWN_MISSION_WORLD": "dp-local", "DP_CHAR_NAME": "Pip", "PAWN_GEMINI_API_KEY": "k-test", "PAWN_DB": dbPath, "PAWN_MISSION_MAP": mapPath, "PAWN_MISSION_VIEW": "detailed"}
 	store, err := mission.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +248,7 @@ func (*roadWorld) Close() error { return nil }
 func TestLiveWorkerIdenticalRoomsRealStore(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "pawn.db")
-	env := map[string]string{"PAWN_MISSION_LIVE": "1", "PAWN_MISSION_WORLD": "dp-local", "DP_CHAR_NAME": "Pip", "PAWN_GEMINI_API_KEY": "k-test", "PAWN_DB": dbPath}
+	env := map[string]string{"PAWN_MISSION_LIVE": "1", "PAWN_MISSION_WORLD": "dp-local", "DP_CHAR_NAME": "Pip", "PAWN_GEMINI_API_KEY": "k-test", "PAWN_DB": dbPath, "PAWN_MISSION_VIEW": "detailed"}
 	store, err := mission.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)

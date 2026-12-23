@@ -307,13 +307,17 @@ func TestLiveConfigAndChooser(t *testing.T) {
 	if err != nil || cfg.MaxCalls != 2 {
 		t.Fatalf("cfg %+v %v", cfg, err)
 	}
-	for k, bad := range map[string]string{EnvLive: "yes", EnvLiveWorld: "", EnvLiveMemory: "rel/mem.db", harness.EnvGeminiKey: "", EnvLiveCalls: "0"} {
+	for k, bad := range map[string]string{EnvLive: "yes", EnvLiveWorld: "", EnvLiveMemory: "rel/mem.db", harness.EnvGeminiKey: "", EnvLiveCalls: "0", EnvLiveView: "fancy"} {
 		old := env[k]
 		env[k] = bad
 		if _, err := LiveConfigFromEnv(get); err == nil {
 			t.Errorf("%s=%q accepted", k, bad)
 		}
 		env[k] = old
+	}
+	env[EnvLiveView] = "detailed"
+	if c, err := LiveConfigFromEnv(get); err != nil || !c.Detailed || cfg.Detailed {
+		t.Fatalf("view: %+v %v", c, err)
 	}
 	env[EnvLiveMemory] = ""
 	env[EnvDB] = "/tmp/pawn.db"
