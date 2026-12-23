@@ -386,6 +386,9 @@ func (s *Store) decideTx(ctx context.Context, id, token string, viewRevision int
 		} else {
 			row.Steps++
 			proposed.Step = row.Steps
+			if perr == nil && row.Current != nil {
+				row.countTry()
+			}
 			switch {
 			case perr != nil:
 				proposed.Reason = "policy error"
@@ -415,6 +418,7 @@ func (s *Store) decideTx(ctx context.Context, id, token string, viewRevision int
 				proposed.Reason = "accepted"
 				q := helpQuestion(row)
 				row.Progress.Help = append(row.Progress.Help, Help{Step: row.Steps, Question: q, AskedAt: now})
+				row.Progress.Tries = nil
 				row.State = StatePaused
 				row.Reason = ReasonHelp
 				appendHistory(row, choice)

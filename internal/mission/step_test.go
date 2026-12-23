@@ -56,7 +56,7 @@ func TestStepCompletesWaterBread(t *testing.T) {
 	}
 	// Every visible exit is offered, in observation order, before the fixed menu.
 	first := p.Requests()[0]
-	want := []string{"move north", OptList, OptBuy, OptFill, OptHelpFill, OptHelpBuy, OptLook, OptWait, OptAsk, OptEscalate, OptFinish}
+	want := []string{"move north", OptList, OptBuy, OptFill, OptHelpFill, OptHelpBuy, OptLook, OptWait, OptEscalate, OptFinish}
 	if strings.Join(first.Options, ",") != strings.Join(want, ",") {
 		t.Fatalf("options = %v", first.Options)
 	}

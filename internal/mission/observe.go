@@ -271,11 +271,11 @@ func trackProgress(row *missionRow, obs Observation, justBought bool) []Event {
 	p := &row.Progress
 	var events []Event
 	if p.WaterAt == 0 && obs.Skin == SkinFull {
-		p.WaterAt = row.Steps
+		p.WaterAt, p.Tries = row.Steps, nil
 		events = append(events, Event{Kind: KindObserved, Reason: "water verified: skin full", Step: row.Steps})
 	}
 	if p.BreadAt == 0 && obs.Bread > 0 {
-		p.BreadAt = row.Steps
+		p.BreadAt, p.Tries = row.Steps, nil
 		reason := "bread verified"
 		if !justBought {
 			p.ExternalBread++

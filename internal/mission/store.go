@@ -73,6 +73,11 @@ const (
 	MaxAsks        = 3
 	MaxAnswerRunes = 400
 
+	// He may ask on his third decision in one room, or his sixteenth overall,
+	// since the last question or finished task.
+	askAfterHere  = 2
+	askAfterTries = 15
+
 	actionAnswer     = "answer"
 	maxQuestionRunes = 400
 	helpRecentCount  = 3
@@ -719,6 +724,8 @@ type progress struct {
 	Quote         *quote `json:"quote,omitempty"`
 	ExternalBread int    `json:"external_bread"`
 	Help          []Help `json:"help,omitempty"`
+	// Tries counts decisions by room key since the last question or finished task.
+	Tries map[string]int `json:"tries,omitempty"`
 }
 
 type intent struct {
@@ -905,9 +912,25 @@ func tail(h []string, n int) []string {
 	return append([]string{}, h[len(h)-n:]...)
 }
 
-// mayAsk limits questions, and keeps a step in hand to use the answer.
+// mayAsk limits questions, keeps a step in hand to use the answer, and holds
+// the option back until the character has tried and got nowhere. Seeing no way
+// out needs no trying.
 func (r *missionRow) mayAsk() bool {
-	return len(r.Progress.Help) < MaxAsks && r.Steps+1 < r.Spec.MaxSteps
+	if r.Current == nil || len(r.Progress.Help) >= MaxAsks || r.Steps+1 >= r.Spec.MaxSteps {
+		return false
+	}
+	total := 0
+	for _, n := range r.Progress.Tries {
+		total += n
+	}
+	return len(r.Current.Exits) == 0 || r.Progress.Tries[r.Current.RoomKey] >= askAfterHere || total >= askAfterTries
+}
+
+func (r *missionRow) countTry() {
+	if r.Progress.Tries == nil {
+		r.Progress.Tries = map[string]int{}
+	}
+	r.Progress.Tries[r.Current.RoomKey]++
 }
 
 // optionsFor lists every visible exit first, then the fixed menu.
