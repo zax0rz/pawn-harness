@@ -321,6 +321,48 @@ func TestMissionPolicyRecallIsNotAPath(t *testing.T) {
 	}
 }
 
+// A city wall is a row of rooms with one name. The start is known by its key,
+// so its neighbours' names must not hide the way back.
+func TestMissionPolicyFindsHomeAmongLookalikes(t *testing.T) {
+	road := func(key string) mission.Observation {
+		return roomObs(key, "Wall Road", 20, mission.Exit{Direction: "north", Name: "Wall Road"}, mission.Exit{Direction: "south", Name: "Wall Road"})
+	}
+	start, next := road("rk-start"), road("rk-next")
+	gate := roomObs("rk-gate", "Gate", 20, mission.Exit{Direction: "north", Name: "Wall Road"}, mission.Exit{Direction: "south", Name: "Wall Road"})
+	next.Exits[0].Name = "Gate"
+	beyond := road("rk-beyond")
+	beyond.Exits[1].Name = "Gate"
+
+	var calls []capturedCall
+	p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{}, captureChoose(&calls, "look"))
+	defer p.Close()
+	var hist []string
+	for i, step := range []struct {
+		act  string
+		cur  mission.Observation
+		want []RouteStep
+	}{
+		{"", start, nil},
+		{"move north", next, []RouteStep{{Direction: "south", Destination: "Wall Road", Tentative: true}}},
+		{"move north", gate, []RouteStep{{Direction: "south", Destination: "Wall Road", Tentative: true}}},
+		{"move north", beyond, []RouteStep{{Direction: "south", Destination: "Gate", Tentative: true}}},
+		{"move south", gate, []RouteStep{{Direction: "south", Destination: "Wall Road", Tentative: true}}},
+		{"move south", next, []RouteStep{{Direction: "south", Destination: "Wall Road", Tentative: true}}},
+		{"move south", start, nil},
+	} {
+		if step.act != "" {
+			hist = append(hist, step.act)
+		}
+		req := mission.Request{ID: "r1", Spec: testSpec("w", "Pippin", "water-bread"), Start: start, Current: step.cur, Steps: i, History: slices.Clone(hist), Options: missionTestOptions}
+		if _, err := p.Choose(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		if got := calls[len(calls)-1].prompt.Memory.RouteHome; !slices.Equal(got, step.want) {
+			t.Errorf("step %d in %s: route home %v, want %v", i, step.cur.RoomKey, got, step.want)
+		}
+	}
+}
+
 // Going in circles is when the game would tell a new player to recall.
 func TestMissionPolicySuggestsRecallWhenStuck(t *testing.T) {
 	stuck := roomObs("rk-far", "Wall Road", 20, mission.Exit{Direction: "north"})
