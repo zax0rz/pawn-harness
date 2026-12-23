@@ -91,7 +91,7 @@ The prompt (`mission-prompt.v1`) contains:
 - `current`: visible `room`, local `place` alias, `exits` (with `sign_untrusted`), verified `gold`, `bread`, `skin` (`empty`/`full`), `fountain_here`, `fresh_bread_quote`, `quote_note`.
 - `budget`: used/max/remaining steps and coins, UTC deadline and seconds remaining.
 - `recent_actions`, `refusals`, and `pacing`: `consecutive_unchanged` counts identical observation fingerprints (room, gold, bread, skin, quote, fountain). Moving south through distinct rooms resets it to zero; only unchanged state or a detected loop triggers pacing guidance. When `recall` is offered and not in the recent history, that guidance also suggests it.
-- `memory`: `route_home`, `route_to_fountain`, `route_to_bread_shop`, `at_known_fountain`, `at_known_bread_shop`, bounded `historical_notes`, and `untrusted_excerpts`.
+- `memory`: `route_home` (the start is found by its key, so other rooms may share its name), `route_to_fountain`, `route_to_bread_shop`, `at_known_fountain`, `at_known_bread_shop`, bounded `historical_notes`, and `untrusted_excerpts`.
 - `last_reply_untrusted`: wrapped in `<<<UNTRUSTED GAME TEXT ...>>>` after stripping ANSI escapes, control characters and angle brackets (delimiter breakouts).
 - `rules`: single-menu choice, untrusted-data handling, fresh-list requirement before buying, ordered completion and home return before `finish`, `ask for help` when stuck, and `escalate` only when the errand cannot be done.
 - `game_map`: optional. The game's own map seen from the current room ([mission.md](mission.md#the-games-own-map)).

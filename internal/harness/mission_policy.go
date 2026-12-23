@@ -746,12 +746,12 @@ func projectMissionPrompt(
 	if curKey != st.ActiveGoal.StartRoomKey {
 		if r := st.Map.routeToRoom(curKey, st.ActiveGoal.StartRoomKey, roomFresh); len(r) > 0 {
 			p.Memory.RouteHome = r
-		} else if here != nil {
+		} else if here != nil && st.Map.Walk != nil && st.Map.Walk.OriginID == st.ActiveGoal.StartRoomKey {
 			navObs := NavObservation{RoomID: curKey, RoomName: here.Name}
 			for _, d := range here.Visible {
 				navObs.Exits = append(navObs.Exits, NavExit{Direction: d, Name: here.Signs[d]})
 			}
-			if hint := st.Map.backtrack(navObs, req.Start.Room); hint != nil {
+			if hint := st.Map.backtrackToOrigin(navObs); hint != nil {
 				p.Memory.RouteHome = []RouteStep{{Direction: hint.Direction, Destination: hint.Destination, Tentative: !hint.Confirmed}}
 			}
 		}

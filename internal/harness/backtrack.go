@@ -140,28 +140,36 @@ func (m *travelMap) updateWalk(id, prev string, obs NavObservation, p *Objective
 // reverses, and abstains on refusals, non-ambulatory postures, ambiguity,
 // contradictions, lost location, duplicate origin names, and teleports.
 func (m *travelMap) backtrack(obs NavObservation, goal string) *BacktrackHint {
-	if m == nil || m.Walk == nil || m.Walk.OriginID == "" {
-		return nil
-	}
-	if obs.RoomID == "" || strings.TrimSpace(obs.RoomName) == "" {
-		return nil
-	}
-	if strings.TrimSpace(obs.LastFailure) != "" || isNonAmbulatoryPosition(obs.Vitals) {
+	if m == nil || m.Walk == nil {
 		return nil
 	}
 	goal = strings.TrimSpace(goal)
-	if goal == "" || obs.RoomID == m.Walk.OriginID || obs.RoomName == goal {
-		return nil
-	}
-	here := m.Rooms[obs.RoomID]
 	origin := m.Rooms[m.Walk.OriginID]
-	if here == nil || origin == nil || strings.TrimSpace(origin.Name) == "" || origin.Name != goal {
+	if goal == "" || obs.RoomName == goal || origin == nil || origin.Name != goal {
 		return nil
 	}
 	for id, rm := range m.Rooms {
 		if id != m.Walk.OriginID && rm != nil && rm.Name == origin.Name {
 			return nil
 		}
+	}
+	return m.backtrackToOrigin(obs)
+}
+
+// backtrackToOrigin is backtrack for a caller that knows the origin by its
+// private room ID, so other rooms may share the origin's name.
+func (m *travelMap) backtrackToOrigin(obs NavObservation) *BacktrackHint {
+	if m == nil || m.Walk == nil || m.Walk.OriginID == "" {
+		return nil
+	}
+	if obs.RoomID == "" || strings.TrimSpace(obs.RoomName) == "" || obs.RoomID == m.Walk.OriginID {
+		return nil
+	}
+	if strings.TrimSpace(obs.LastFailure) != "" || isNonAmbulatoryPosition(obs.Vitals) {
+		return nil
+	}
+	if m.Rooms[obs.RoomID] == nil || m.Rooms[m.Walk.OriginID] == nil {
+		return nil
 	}
 	if hint := m.confirmedBacktrack(obs, m.Walk.OriginID); hint != nil {
 		return hint
