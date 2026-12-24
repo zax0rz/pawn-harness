@@ -349,7 +349,7 @@ func (h *Host) Locate(id string) func(context.Context) (here, start string, ok b
 func (h *Host) GameMap(id string, m *mudletmap.Map) func(context.Context) (mudletmap.View, bool) {
 	return func(ctx context.Context) (mudletmap.View, bool) {
 		st, err := h.status(ctx, id)
-		if err != nil {
+		if err != nil || st.Current.Dark() {
 			return mudletmap.View{}, false
 		}
 		return m.From(st.Current.RoomKey, st.Start.RoomKey)

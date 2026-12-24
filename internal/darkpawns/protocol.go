@@ -109,6 +109,15 @@ type gameState struct {
 	Room        roomSlot
 	Inventory   inventorySlot
 	Physical    *PhysicalState
+	Fighting    bool
+	Others      othersSlot
+}
+
+// othersSlot is who the game showed in a room besides the scenery.
+type othersSlot struct {
+	Known bool // known and fresh
+	Num   int
+	Names []string
 }
 
 type helpEvent struct {
@@ -207,6 +216,8 @@ func parseToolPayload(res *mcp.CallToolResult) (toolPayload, error) {
 			Room:        room,
 			Inventory:   inv,
 			Physical:    physical,
+			Fighting:    parseFighting(stateObj),
+			Others:      parseOthers(stateObj),
 		},
 		HelpEvents: helpEvents,
 	}, nil
@@ -515,6 +526,52 @@ func parsePhysicalState(state map[string]any) *PhysicalState {
 		MaxMV:    maxMV,
 		Position: parseProgressionPosition(state),
 	}
+}
+
+// freshValue returns the value of an optional slot, or nil when the slot is
+// missing, unknown, stale or malformed.
+func freshValue(state map[string]any, key string) map[string]any {
+	slot, known, fresh, _, present, err := parseSlotHeader(state, key)
+	if err != nil || !present || !known || !fresh {
+		return nil
+	}
+	val, _ := slot["value"].(map[string]any)
+	return val
+}
+
+func parseFighting(state map[string]any) bool {
+	fighting, _ := asBool(freshValue(state, "combat"), "fighting")
+	return fighting
+}
+
+// parseOthers reads Room.Entities. One malformed name makes the whole list
+// unknown, so a creature is never silently left out.
+func parseOthers(state map[string]any) othersSlot {
+	val := freshValue(state, "entities")
+	num, ok := parseRequiredNonNegInt(val, "num")
+	if !ok {
+		return othersSlot{}
+	}
+	out := othersSlot{Known: true, Num: num, Names: []string{}}
+	for _, key := range []string{"players", "mobs"} {
+		raw, exists := val[key]
+		if !exists || raw == nil {
+			continue
+		}
+		items, ok := raw.([]any)
+		if !ok {
+			return othersSlot{}
+		}
+		for _, item := range items {
+			m, _ := item.(map[string]any)
+			name, ok := asString(m, "name")
+			if name = sanitizeRoomName(name); !ok || name == "" {
+				return othersSlot{}
+			}
+			out.Names = append(out.Names, name)
+		}
+	}
+	return out
 }
 
 func parseProgressionPosition(state map[string]any) string {

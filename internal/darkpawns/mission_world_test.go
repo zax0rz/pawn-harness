@@ -65,6 +65,10 @@ type missionFakeMCP struct {
 	buyNoBreadDelta bool
 
 	level         int // omitted from the status when 0
+	dark          map[int]bool
+	vitals        map[string]any
+	fighting      bool
+	entities      map[string]any
 	failNextCmd   string
 	failNextErr   error
 	dropPromptCmd string
@@ -289,6 +293,18 @@ func (f *missionFakeMCP) CallTool(ctx context.Context, name string, args map[str
 		}
 	}
 
+	if f.dark[f.pos] {
+		_, moved := rm.exits[cmd]
+		switch {
+		case cmd == "look" || moved:
+			text = "Darkness\n\nIt is too dark here to see much of anything...\n"
+		case cmd == "exits":
+			text = strings.ReplaceAll(text, "Market Square", "Too dark to tell")
+		case cmd == "look in skin":
+			text = "There doesn't seem to be a skin here.\n"
+		}
+	}
+
 	cur := f.rooms[f.pos]
 	exitsVal := map[string]any{}
 	for d, dest := range cur.exits {
@@ -296,11 +312,11 @@ func (f *missionFakeMCP) CallTool(ctx context.Context, name string, args map[str
 	}
 
 	roomSlot := map[string]any{
-		"known": !f.hideRoom,
+		"known": !f.hideRoom && !f.dark[f.pos],
 		"fresh": !f.staleRoom,
 		"seq":   json.Number(strconv.FormatUint(f.roomSeq, 10)),
 	}
-	if !f.hideRoom {
+	if !f.hideRoom && !f.dark[f.pos] {
 		roomSlot["value"] = map[string]any{
 			"num":   json.Number(strconv.Itoa(f.pos)),
 			"name":  cur.name,
@@ -348,6 +364,15 @@ func (f *missionFakeMCP) CallTool(ctx context.Context, name string, args map[str
 			"status":       statusSlot,
 			"inventory":    invSlot,
 		},
+	}
+	state := root["state"].(map[string]any)
+	for key, value := range map[string]map[string]any{"vitals": f.vitals, "entities": f.entities} {
+		if value != nil {
+			state[key] = map[string]any{"known": true, "fresh": true, "seq": json.Number("1"), "value": value}
+		}
+	}
+	if f.fighting {
+		state["combat"] = map[string]any{"known": true, "fresh": true, "seq": json.Number("1"), "value": map[string]any{"fighting": true}}
 	}
 	if len(events) > 0 {
 		root["events"] = events
@@ -1503,6 +1528,160 @@ func TestMissionWorldRecall(t *testing.T) {
 		counts := w.(*MissionWorld).Counts()
 		if f.countCmd("recall") != 1 || counts.Commands.Recall != 1 || counts.Commands.Total()+counts.Probes.Total() != f.wireCount() {
 			t.Fatalf("counts = %+v, wire %d", counts, f.wireCount())
+		}
+	})
+}
+
+func testVitals(hp, mv string) map[string]any {
+	n := func(s string) json.Number { return json.Number(s) }
+	return map[string]any{"hp": n(hp), "maxhp": n("25"), "mp": n("100"), "maxmp": n("100"), "mv": n(mv), "maxmv": n("83")}
+}
+
+func TestMissionWorldConditionAndOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		observe := func(change func(*missionFakeMCP)) mission.Observation {
+			t.Helper()
+			f := newMissionFakeMCP()
+			change(f)
+			obs, err := NewMissionWorld(newMissionTestSession(f)).Observe(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return obs
+		}
+		others := func(num string, mobs ...any) map[string]any {
+			return map[string]any{"num": json.Number(num), "players": []any{map[string]any{"name": "Pippin"}, map[string]any{"name": "Merry"}}, "mobs": mobs}
+		}
+		bat := map[string]any{"name": "a black bat", "target": "bat"}
+
+		if obs := observe(func(*missionFakeMCP) {}); obs.Condition != nil || obs.Here != nil {
+			t.Fatalf("unreported state was made up: %+v", obs)
+		}
+		obs := observe(func(f *missionFakeMCP) {
+			f.vitals, f.fighting, f.entities = testVitals("-2", "0"), true, others("3001", bat, bat)
+		})
+		if want := (mission.Condition{Health: -2, MaxHealth: 25, MaxMovement: 83, Fighting: true}); obs.Condition == nil || *obs.Condition != want {
+			t.Fatalf("condition = %+v, want %+v", obs.Condition, want)
+		}
+		if want := []string{"Merry", "a black bat", "a black bat"}; !reflect.DeepEqual(obs.Here, want) {
+			t.Fatalf("here = %q, want %q", obs.Here, want)
+		}
+		if obs := observe(func(f *missionFakeMCP) { f.entities = map[string]any{"num": json.Number("3001"), "mobs": []any{}} }); obs.Here == nil || len(obs.Here) != 0 {
+			t.Fatalf("an empty room reads %#v", obs.Here)
+		}
+		for name, entities := range map[string]map[string]any{
+			"another room": others("3005", bat),
+			"no name":      others("3001", bat, map[string]any{"target": "x"}),
+			"no room":      {"mobs": []any{bat}},
+		} {
+			if obs := observe(func(f *missionFakeMCP) { f.entities = entities }); obs.Here != nil {
+				t.Errorf("%s: here = %q, want unknown", name, obs.Here)
+			}
+		}
+	})
+}
+
+func TestMissionWorldInTheDark(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newMissionFakeMCP()
+		f.level, f.vitals = 1, testVitals("7", "50")
+		f.entities = map[string]any{"num": json.Number("3005"), "mobs": []any{map[string]any{"name": "a lurker"}}}
+		w := NewMissionWorld(newMissionTestSession(f))
+		act := func(action string) mission.Observation {
+			t.Helper()
+			obs, err := w.Act(t.Context(), action)
+			if err != nil {
+				t.Fatalf("%s: %v", action, err)
+			}
+			return obs
+		}
+		if _, err := w.Observe(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		f.dark = map[int]bool{3005: true, 3014: true}
+
+		first := act("move south")
+		if !first.Dark() || first.Skin != "empty" || first.Here != nil || first.Fountain || !first.Recall || first.Condition == nil || first.Condition.Health != 7 {
+			t.Fatalf("dark room = %+v", first)
+		}
+		if want := []mission.Exit{{Direction: "north", Name: "At the Temple Altar"}, {Direction: "east", Name: "Bakery"}, {Direction: "south"}}; !reflect.DeepEqual(first.Exits, want) {
+			t.Fatalf("exits = %+v, want %+v", first.Exits, want)
+		}
+		if strings.Contains(first.RoomKey, "3005") {
+			t.Fatal("the key says which dark room it is")
+		}
+		for _, stay := range []string{"look", "wait", "list", "move west"} {
+			if obs, err := w.Act(t.Context(), stay); err == nil && obs.RoomKey != first.RoomKey {
+				t.Fatalf("%s changed the room", stay)
+			}
+		}
+		second := act("move south")
+		if !second.Dark() || second.RoomKey == first.RoomKey {
+			t.Fatalf("a step in the dark was not noticed: %+v", second)
+		}
+		act("move north")
+		if obs := act("move north"); obs.Dark() || obs.RoomKey != "3001" {
+			t.Fatalf("back in the light = %+v", obs)
+		}
+
+		// The light goes out where the character stands: the same room.
+		f.dark[3001] = true
+		if obs, err := w.Observe(t.Context()); err != nil || !obs.Dark() || obs.RoomKey != "3001" {
+			t.Fatalf("light out = %+v, %v", obs, err)
+		}
+		counts := w.(*MissionWorld).Counts()
+		if counts.Commands.Total()+counts.Probes.Total() != f.wireCount() {
+			t.Fatalf("counts = %+v, wire %d", counts, f.wireCount())
+		}
+	})
+}
+
+func TestMissionWorldDarkFailsClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newMissionFakeMCP()
+		f.dark = map[int]bool{3001: true, 3005: true}
+		if obs, err := NewMissionWorld(newMissionTestSession(f)).Observe(t.Context()); err == nil {
+			t.Fatalf("a worker that starts in the dark cannot know its room: %+v", obs)
+		}
+
+		// Whether the step happened is unknown, and the dark cannot tell.
+		f = newMissionFakeMCP()
+		w := NewMissionWorld(newMissionTestSession(f))
+		if _, err := w.Observe(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		f.dark = map[int]bool{3001: true, 3005: true}
+		f.failNextCmd = "south"
+		if _, err := w.Act(t.Context(), "move south"); err == nil {
+			t.Fatal("lost reply accepted")
+		}
+		if obs, err := w.Observe(t.Context()); err == nil {
+			t.Fatalf("a lost step was settled in the dark: %+v", obs)
+		}
+	})
+}
+
+func TestMissionWorldLooksAgainInTheDark(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for flickers, ok := range map[int]bool{1: true, 2: false} {
+			f := newMissionFakeMCP()
+			w := NewMissionWorld(newMissionTestSession(f))
+			if _, err := w.Observe(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			f.dark = map[int]bool{3005: true}
+			left := flickers
+			f.onCommand = func(f *missionFakeMCP, cmd string) {
+				// Somebody passes with a light just as the exits are read.
+				f.dark[3005] = cmd != "exits" || left == 0
+				if cmd == "exits" && left > 0 {
+					left--
+				}
+			}
+			obs, err := w.Act(t.Context(), "move south")
+			if (err == nil) != ok || ok && !obs.Dark() {
+				t.Errorf("%d interruptions: %+v, %v", flickers, obs, err)
+			}
 		}
 	})
 }

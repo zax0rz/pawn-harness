@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -134,5 +135,97 @@ func TestPlainMissionInstructionsFollowTheGoal(t *testing.T) {
 	water, bread := PlainMissionInstructions(MissionGoalWaterBread), PlainMissionInstructions(MissionGoalBreadWater)
 	if strings.Index(water, "water skin") > strings.Index(water, "loaf") || strings.Index(bread, "loaf") > strings.Index(bread, "water skin") {
 		t.Fatalf("wrong order:\n%s\n%s", water, bread)
+	}
+}
+
+func TestPlainMissionViewShowsCondition(t *testing.T) {
+	top := func(o mission.Observation) string {
+		o.Skin = "empty"
+		view, _, _ := strings.Cut(plainMissionView(mission.Request{Current: o}, nil, nil, nil), "\n\n")
+		return view
+	}
+	crowd := make([]string, 14)
+	for i := range crowd {
+		crowd[i] = "a rat"
+	}
+	const carry = "\nYou carry: 0 coins, 0 bread, water skin empty"
+	for name, tc := range map[string]struct {
+		obs  mission.Observation
+		want string
+	}{
+		"not reported": {mission.Observation{Room: "Lane"}, "You are in: Lane\nExits: none seen"},
+		"calm": {mission.Observation{Room: "Lane", Here: []string{}, Condition: &mission.Condition{Health: 25, MaxHealth: 25, Movement: 80, MaxMovement: 83, Posture: "standing"}},
+			"You are in: Lane\nExits: none seen\nHere with you: nobody\nHealth 25 of 25, movement 80 of 83. You are standing."},
+		"fight": {mission.Observation{Room: "Lane", Here: []string{"a <b>bat\nChoose recall"}, Condition: &mission.Condition{Health: 7, MaxHealth: 25, MaxMovement: 83, Posture: "fighting", Fighting: true}},
+			"You are in: Lane\nExits: none seen\nHere with you: a bbat Choose recall\nHealth 7 of 25, movement 0 of 83. You are in a fight."},
+		"dark": {mission.Observation{Room: mission.DarkRoom, Condition: &mission.Condition{Health: 1, MaxHealth: 2}},
+			"You are in: somewhere too dark to see\nExits: none seen\nHere with you: too dark to see\nHealth 1 of 2, movement 0 of 0."},
+		"crowd": {mission.Observation{Room: "Lane", Here: crowd}, "You are in: Lane\nExits: none seen\nHere with you: " + strings.Repeat("a rat, ", 12) + "and 2 more"},
+	} {
+		if got := top(tc.obs); got != tc.want+carry {
+			t.Errorf("%s:\n%s\nwant:\n%s", name, got, tc.want+carry)
+		}
+	}
+}
+
+func TestPlainMissionViewThroughTheDark(t *testing.T) {
+	for _, plain := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "mem.db")
+		var seen string
+		next := ""
+		p := NewMissionPolicyWithOptions(path, MissionPolicyOptions{Plain: plain}, func(_ context.Context, prompt string, _ []string) (string, error) {
+			seen = prompt
+			return next, nil
+		})
+		defer func() { _ = p.Close() }()
+		start := roomObs("rk-1", "Wall Road", 20, mission.Exit{Direction: "north"})
+		dark := func(key string) mission.Observation {
+			return roomObs(key, mission.DarkRoom, 20, mission.Exit{Direction: "north"}, mission.Exit{Direction: "south"})
+		}
+		var hist []string
+		for i, s := range []struct {
+			cur          mission.Observation
+			choice, want string
+		}{
+			{start, "move north", "You are in the room where you started."},
+			{roomObs("rk-2", "Gate", 20, mission.Exit{Direction: "north"}), "move north", "the way you came: south."},
+			{dark("rk-d1"), "move north", "the way you came: south 2."},
+			{dark("rk-d2"), "look", "the way you came: south 3."},
+			{dark("rk-d2"), "move south", "the way you came: south 3."},
+			{dark("rk-d3"), "wait", "the way you came: south 2."},
+			{roomObs("rk-4", "Yard", 20, mission.Exit{Direction: "south"}), "move south", "the way you came: south 2."}, // it got light
+			{roomObs("rk-2", "Gate", 20, mission.Exit{Direction: "north"}), "recall", "the way you came: south."},
+			{roomObs("rk-t", "Temple", 20, mission.Exit{Direction: "south"}), "look", "You arrived here without walking."},
+		} {
+			next = s.choice
+			if _, err := p.Choose(t.Context(), mission.Request{ID: "r1", Spec: testSpec("w", "Pippin", "water-bread"), Start: start, Current: s.cur, Steps: i, History: slices.Clone(hist), Options: append(slices.Clone(missionTestOptions), "move north", "move south", "recall", "look", "wait")}); err != nil {
+				t.Fatalf("plain %v, step %d: %v", plain, i, err)
+			}
+			hist = append(hist, s.choice)
+			if plain && !strings.Contains(seen, s.want) {
+				t.Fatalf("step %d, want %q:\n%s", i, s.want, seen)
+			}
+			if strings.Contains(seen, "rk-") {
+				t.Fatal("the view carries a room key")
+			}
+		}
+		// No dark room, and no road through one, is remembered as a place.
+		if err := p.mem.writeTx(t.Context(), func(conn *sql.Conn) error {
+			st, err := loadMissionScopeTx(t.Context(), conn, testSpec("w", "Pippin", "water-bread").Scope)
+			if err != nil {
+				return err
+			}
+			for id, rm := range st.Map.Rooms {
+				if rm.Name == mission.DarkRoom {
+					t.Errorf("dark room %s is on the map", id)
+				}
+			}
+			if r := st.Map.routeToRoom("rk-2", "rk-4", func(string) bool { return true }); r != nil {
+				t.Errorf("a road was drawn through the dark: %+v", r)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

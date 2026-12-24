@@ -3,6 +3,8 @@ package harness
 import (
 	"fmt"
 	"strings"
+
+	"github.com/zax0rz/pawn-harness/internal/mission"
 )
 
 // missionWay is the way the character walked to where it is now, as a player
@@ -51,9 +53,11 @@ func (w *missionWay) step(at missionWayRoom, walked string) {
 		return
 	}
 	w.Walked = walked
-	if last > 0 && rooms[last-1].Key == at.Key {
+	// In the dark a player takes a step back to lead where they came from.
+	if last > 0 && (rooms[last-1].Key == at.Key || rooms[last-1].Name == mission.DarkRoom || at.Name == mission.DarkRoom) {
 		if back, ok := oppositeDirection(w.Steps[last-1].Direction); ok && back == walked {
 			w.Steps = w.Steps[:last-1]
+			*w.here() = at
 			return
 		}
 	}
@@ -72,6 +76,20 @@ func (w *missionWay) step(at missionWayRoom, walked string) {
 		return
 	}
 	w.Steps = append(w.Steps, missionWayStep{Direction: walked, To: at})
+}
+
+func (w *missionWay) here() *missionWayRoom {
+	if n := len(w.Steps); n > 0 {
+		return &w.Steps[n-1].To
+	}
+	return &w.From
+}
+
+// lightUp names the dark room the character stands in once it can be seen.
+func (w *missionWay) lightUp(at missionWayRoom) {
+	if w != nil && at.Name != mission.DarkRoom && w.here().Name == mission.DarkRoom {
+		*w.here() = at
+	}
 }
 
 // String tells how the character came.

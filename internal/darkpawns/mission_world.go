@@ -2,7 +2,10 @@ package darkpawns
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -258,6 +261,7 @@ type MissionWorld struct {
 	manualAccess  string
 	beforeBuy     func() error
 	paceInterval  time.Duration
+	run           string // keeps dark rooms of different worker processes apart
 
 	mu             sync.Mutex
 	nextCommand    time.Time
@@ -266,6 +270,9 @@ type MissionWorld struct {
 	lastRoomRawSeq uint64
 	lastRoomNum    int
 	hasLastRoom    bool
+	hereKey        string // the current room, empty while an arrival is unconfirmed
+	darkRooms      int
+	lastSkin       string // skin state last seen, for rooms too dark to look into it
 	quote          priceQuote
 	lastReply      string
 	bought         bool
@@ -306,6 +313,7 @@ func NewMissionWorldWithOptions(s *Session, opts ...MissionOption) *MissionWorld
 		manualAccess:  cfg.manualAccess,
 		beforeBuy:     cfg.beforeBuy,
 		paceInterval:  cfg.pace,
+		run:           strconv.FormatInt(time.Now().UnixNano(), 36),
 	}
 	if w.now == nil {
 		w.now = func() time.Time { return time.Now().UTC() }
@@ -438,6 +446,8 @@ func (w *MissionWorld) actMoveLocked(ctx context.Context, action, dir string) (m
 	}
 	beforeNav := w.nav.Counts()
 	beforeTapSeq := w.tap.lastCmdSeq()
+	from := w.hereKey
+	w.hereKey = ""
 	err := w.nav.Send(ctx, action)
 	afterNav := w.nav.Counts()
 	w.counts.Commands.Moves += afterNav.Moves - beforeNav.Moves
@@ -449,6 +459,7 @@ func (w *MissionWorld) actMoveLocked(ctx context.Context, action, dir string) (m
 	rawMoveReply := ""
 	if cmdTap := w.tap.getLastCmd(); cmdTap.seq > beforeTapSeq && cmdTap.ok {
 		rawMoveReply = cmdTap.payload.Text
+		w.arriveLocked(from, rawMoveReply)
 	}
 
 	obs, _, err := w.observeLocked(ctx)
@@ -464,14 +475,28 @@ func (w *MissionWorld) actMoveLocked(ctx context.Context, action, dir string) (m
 	return obs, nil
 }
 
+// arriveLocked settles where a command left the character. The game describes a
+// room on arrival only, so its line for the dark means a new dark room. A room
+// that can be seen gets its key from the next observation.
+func (w *MissionWorld) arriveLocked(from, reply string) {
+	w.hereKey = from
+	if hasDarkLine(reply) {
+		w.darkRooms++
+		w.hereKey = "dark-" + w.run + "-" + strconv.Itoa(w.darkRooms)
+	}
+}
+
 // actRecallLocked sends recall once. The room observed afterwards shows whether
 // it worked: the game says nothing but the new room.
 func (w *MissionWorld) actRecallLocked(ctx context.Context) (mission.Observation, error) {
 	w.quote = priceQuote{}
+	from := w.hereKey
+	w.hereKey = ""
 	payload, err := w.sendWorldCommandLocked(ctx, "recall", &w.counts.Commands.Recall)
 	if err != nil {
 		return mission.Observation{}, err
 	}
+	w.arriveLocked(from, payload.Text)
 	obs, _, err := w.observeLocked(ctx)
 	if err != nil {
 		return mission.Observation{}, err
@@ -739,6 +764,19 @@ func (w *MissionWorld) actWaitLocked(ctx context.Context) (mission.Observation, 
 }
 
 func (w *MissionWorld) observeLocked(ctx context.Context) (mission.Observation, string, error) {
+	obs, look, err := w.observeOnceLocked(ctx)
+	if errors.Is(err, errDarkInterrupted) {
+		return w.observeOnceLocked(ctx)
+	}
+	return obs, look, err
+}
+
+// errDarkInterrupted means the room changed or other text got in the way while
+// the exits of a dark room were read, for example when somebody passed with a
+// light. Looking again is safe.
+var errDarkInterrupted = harness.UnavailableError("darkpawns exits unavailable in the dark")
+
+func (w *MissionWorld) observeOnceLocked(ctx context.Context) (mission.Observation, string, error) {
 	if err := ctx.Err(); err != nil {
 		return mission.Observation{}, "", harness.UnavailableError("request cancelled")
 	}
@@ -758,6 +796,9 @@ func (w *MissionWorld) observeLocked(ctx context.Context) (mission.Observation, 
 	w.bumpPaceLocked()
 	if err != nil {
 		return mission.Observation{}, "", err
+	}
+	if look := w.tap.getLastLook(); look.seq > beforeLookTapSeq && look.ok && !look.payload.State.Room.Known && hasDarkLine(look.payload.Text) {
+		return w.observeDarkLocked(ctx, look.payload.Text)
 	}
 	if navObs.Seq == 0 || navObs.Seq <= w.lastNavSeq || navObs.RoomID == "" || navObs.RoomName == "" {
 		return mission.Observation{}, "", harness.UnavailableError("darkpawns room observation stale or incomplete")
@@ -784,58 +825,14 @@ func (w *MissionWorld) observeLocked(ctx context.Context) (mission.Observation, 
 	w.lastRoomRawSeq = rawRoomSeq
 	fountain := hasVisibleFountain(lookTap.payload.Text, navObs.RoomName)
 
-	// Probe inventory for fresh verified bread count (zero is valid known zero).
-	invPayload, err := w.sendWorldCommandLocked(ctx, "inventory", &w.counts.Probes.Inventory)
-	if err != nil {
-		return mission.Observation{}, "", err
-	}
-	if err := checkRoomConsistent(invPayload.State.Room, roomNum); err != nil {
-		return mission.Observation{}, "", err
-	}
-	inv := invPayload.State.Inventory
-	if !inv.Known || !inv.Fresh || !inv.Valid {
-		return mission.Observation{}, "", harness.UnavailableError("darkpawns inventory observation unavailable")
-	}
-	bread := inv.BreadCount
-
-	// Probe score for fresh verified gold (zero is valid known zero).
-	scorePayload, err := w.sendWorldCommandLocked(ctx, "score", &w.counts.Probes.Score)
-	if err != nil {
-		return mission.Observation{}, "", err
-	}
-	if err := checkRoomConsistent(scorePayload.State.Room, roomNum); err != nil {
-		return mission.Observation{}, "", err
-	}
-	if inv2 := scorePayload.State.Inventory; inv2.Known && inv2.Fresh && inv2.Valid && inv2.BreadCount != bread {
-		return mission.Observation{}, "", harness.UnavailableError("darkpawns inventory changed during observation")
-	}
-	st := scorePayload.State.Status
-	if !st.Known || !st.Fresh || !st.GoldPresent {
-		return mission.Observation{}, "", harness.UnavailableError("darkpawns gold observation unavailable")
-	}
-	gold := st.Gold
-
-	// Probe actual skin state via "look in skin" with strict ambient handling.
-	skinPayload, err := w.sendWorldCommandLocked(ctx, "look in skin", &w.counts.Probes.Skin)
-	if err != nil {
-		return mission.Observation{}, "", err
-	}
-	if err := checkRoomConsistent(skinPayload.State.Room, roomNum); err != nil {
-		return mission.Observation{}, "", err
-	}
-	if inv3 := skinPayload.State.Inventory; inv3.Known && inv3.Fresh && inv3.Valid && inv3.BreadCount != bread {
-		return mission.Observation{}, "", harness.UnavailableError("darkpawns inventory changed during observation")
-	}
-	if st3 := skinPayload.State.Status; st3.Known && st3.Fresh && st3.GoldPresent && st3.Gold != gold {
-		return mission.Observation{}, "", harness.UnavailableError("darkpawns gold changed during observation")
-	}
-	skin, err := parseSkinState(skinPayload.Text)
+	carried, err := w.probeCarriedLocked(ctx, roomNum)
 	if err != nil {
 		return mission.Observation{}, "", err
 	}
 
 	w.lastRoomNum = roomNum
 	w.hasLastRoom = true
+	w.hereKey = navObs.RoomID
 	price := w.activeQuoteLocked(roomNum)
 
 	exits := make([]mission.Exit, 0, len(navObs.Exits))
@@ -847,18 +844,169 @@ func (w *MissionWorld) observeLocked(ctx context.Context) (mission.Observation, 
 	}
 
 	obs := mission.Observation{
-		RoomKey:  navObs.RoomID,
-		Room:     navObs.RoomName,
-		Exits:    exits,
-		Gold:     gold,
-		Bread:    bread,
-		Skin:     skin,
-		Price:    price,
-		Fountain: fountain,
-		Recall:   menu.CanRecall(st.Level),
-		Reply:    w.lastReply,
+		RoomKey:   navObs.RoomID,
+		Room:      navObs.RoomName,
+		Exits:     exits,
+		Gold:      carried.gold,
+		Bread:     carried.bread,
+		Skin:      carried.skin,
+		Price:     price,
+		Fountain:  fountain,
+		Recall:    menu.CanRecall(carried.level),
+		Condition: missionCondition(carried.state),
+		Here:      w.othersHere(carried.state, roomNum),
+		Reply:     w.lastReply,
 	}
 	return obs, lookTap.payload.Text, nil
+}
+
+// carriedState is what the inventory, score and skin probes verified. state is
+// the game state of the last of them.
+type carriedState struct {
+	gold, bread, level int
+	skin               string
+	state              gameState
+}
+
+// probeCarriedLocked checks what the character carries. roomNum is the room the
+// probes must stay in, or noRoom in the dark.
+func (w *MissionWorld) probeCarriedLocked(ctx context.Context, roomNum int) (carriedState, error) {
+	// Probe inventory for fresh verified bread count (zero is valid known zero).
+	invPayload, err := w.sendWorldCommandLocked(ctx, "inventory", &w.counts.Probes.Inventory)
+	if err != nil {
+		return carriedState{}, err
+	}
+	if err := checkRoomConsistent(invPayload.State.Room, roomNum); err != nil {
+		return carriedState{}, err
+	}
+	inv := invPayload.State.Inventory
+	if !inv.Known || !inv.Fresh || !inv.Valid {
+		return carriedState{}, harness.UnavailableError("darkpawns inventory observation unavailable")
+	}
+	bread := inv.BreadCount
+
+	// Probe score for fresh verified gold (zero is valid known zero).
+	scorePayload, err := w.sendWorldCommandLocked(ctx, "score", &w.counts.Probes.Score)
+	if err != nil {
+		return carriedState{}, err
+	}
+	if err := checkRoomConsistent(scorePayload.State.Room, roomNum); err != nil {
+		return carriedState{}, err
+	}
+	if inv2 := scorePayload.State.Inventory; inv2.Known && inv2.Fresh && inv2.Valid && inv2.BreadCount != bread {
+		return carriedState{}, harness.UnavailableError("darkpawns inventory changed during observation")
+	}
+	st := scorePayload.State.Status
+	if !st.Known || !st.Fresh || !st.GoldPresent {
+		return carriedState{}, harness.UnavailableError("darkpawns gold observation unavailable")
+	}
+	gold := st.Gold
+
+	if roomNum == noRoom {
+		// The game does not let anyone look into a skin they cannot see. Only
+		// filling it changes it here, so the last look still holds.
+		if w.lastSkin == "" {
+			return carriedState{}, harness.UnavailableError("water skin was not seen before the dark")
+		}
+		return carriedState{gold: gold, bread: bread, level: st.Level, skin: w.lastSkin, state: scorePayload.State}, nil
+	}
+
+	// Probe actual skin state via "look in skin" with strict ambient handling.
+	skinPayload, err := w.sendWorldCommandLocked(ctx, "look in skin", &w.counts.Probes.Skin)
+	if err != nil {
+		return carriedState{}, err
+	}
+	if err := checkRoomConsistent(skinPayload.State.Room, roomNum); err != nil {
+		return carriedState{}, err
+	}
+	if inv3 := skinPayload.State.Inventory; inv3.Known && inv3.Fresh && inv3.Valid && inv3.BreadCount != bread {
+		return carriedState{}, harness.UnavailableError("darkpawns inventory changed during observation")
+	}
+	if st3 := skinPayload.State.Status; st3.Known && st3.Fresh && st3.GoldPresent && st3.Gold != gold {
+		return carriedState{}, harness.UnavailableError("darkpawns gold changed during observation")
+	}
+	skin, err := parseSkinState(skinPayload.Text)
+	if err != nil {
+		return carriedState{}, err
+	}
+	w.lastSkin = skin
+	return carriedState{gold: gold, bread: bread, level: st.Level, skin: skin, state: skinPayload.State}, nil
+}
+
+// noRoom matches no room number, so a room that turns up between two probes
+// made in the dark fails the observation.
+const noRoom = -1
+
+// observeDarkLocked observes a room the game says is too dark to see. A player
+// there can still list the exits and count coins, and remembers the skin. The room gets
+// a key of its own when it was walked into, and keeps its key when the light
+// went out. Without either there is nothing to tell moving from staying by.
+func (w *MissionWorld) observeDarkLocked(ctx context.Context, lookText string) (mission.Observation, string, error) {
+	w.quote = priceQuote{}
+	if w.hereKey == "" {
+		return mission.Observation{}, "", harness.UnavailableError("darkpawns room is dark and was not walked into")
+	}
+	exitsPayload, err := w.sendWorldCommandLocked(ctx, "exits", &w.counts.Probes.Exits)
+	if err != nil {
+		return mission.Observation{}, "", err
+	}
+	dirs, ok := parseExitsFromText(exitsPayload.Text)
+	if !ok || exitsPayload.State.Room.Known {
+		return mission.Observation{}, "", errDarkInterrupted
+	}
+	names := parseExitNames(exitsPayload.Text)
+	exits := make([]mission.Exit, 0, len(dirs))
+	for _, d := range dirs {
+		exits = append(exits, mission.Exit{Direction: d, Name: names[d]})
+	}
+	carried, err := w.probeCarriedLocked(ctx, noRoom)
+	if err != nil {
+		return mission.Observation{}, "", err
+	}
+	return mission.Observation{
+		RoomKey:   w.hereKey,
+		Room:      mission.DarkRoom,
+		Exits:     exits,
+		Gold:      carried.gold,
+		Bread:     carried.bread,
+		Skin:      carried.skin,
+		Recall:    menu.CanRecall(carried.level),
+		Condition: missionCondition(carried.state),
+		Reply:     w.lastReply,
+	}, lookText, nil
+}
+
+// hasDarkLine reports the game's own line for a room too dark to see.
+func hasDarkLine(text string) bool {
+	for _, line := range splitCleanLines(text) {
+		if strings.HasPrefix(strings.TrimSpace(line), "It is too dark here to see") {
+			return true
+		}
+	}
+	return false
+}
+
+func missionCondition(s gameState) *mission.Condition {
+	if s.Physical == nil {
+		return nil
+	}
+	v := s.Physical
+	return &mission.Condition{
+		Health: v.HP, MaxHealth: v.MaxHP, Movement: v.MV, MaxMovement: v.MaxMV,
+		Posture: v.Position, Fighting: s.Fighting || v.Position == "fighting",
+	}
+}
+
+// othersHere names who else is in the room, or nil when the game's list is
+// missing or belongs to another room.
+func (w *MissionWorld) othersHere(s gameState, roomNum int) []string {
+	if !s.Others.Known || s.Others.Num != roomNum {
+		return nil
+	}
+	w.s.mu.Lock()
+	self := w.s.charName
+	w.s.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(s.Others.Names), func(n string) bool { return strings.EqualFold(n, self) })
 }
 
 func (w *MissionWorld) sendWorldCommandLocked(ctx context.Context, cmd string, counter *int) (toolPayload, error) {
