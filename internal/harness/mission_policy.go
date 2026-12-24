@@ -337,6 +337,10 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 			walked := ""
 			if intent != nil {
 				walked = strings.TrimPrefix(intent.Command, NavMovePrefix)
+			} else if dir, ok := strings.CutPrefix(prevAction, NavMovePrefix); ok && isCanonicalDirection(dir) {
+				walked = dir // out of a dark room, which the map does not hold
+			} else if prevAction != mission.OptRecall && st.Way != nil && st.Way.RunID == req.ID {
+				st.Way.lightUp(missionWayRoom{curLocalKey, cleanMissionLabel(req.Current.Room)})
 			}
 			st.walkWay(req.ID, st.ActiveGoal.StartRoomKey, st.ActiveGoal.StartRoom, curLocalKey, cleanMissionLabel(req.Current.Room), walked)
 			stayedAfterMove := intent != nil && curLocalKey == st.LastRoomKey
@@ -344,11 +348,18 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 
 			obs := req.Current
 			obs.RoomKey = curLocalKey
-			if view, err = st.ingestObservation(obs, now, intent, true, p.opts); err != nil {
-				return err
-			}
-			if err := st.recordVerifiedFactsTx(ctx, conn, req, curLocalKey, prevAction, prevRoomKey, now, p.opts); err != nil {
-				return err
+			if req.Current.Dark() {
+				// Nobody can tell which room this is, so nothing about it is
+				// remembered as a place and no road is drawn through it.
+				st.LastRoomKey = ""
+				stayedAfterMove = false
+			} else {
+				if view, err = st.ingestObservation(obs, now, intent, true, p.opts); err != nil {
+					return err
+				}
+				if err := st.recordVerifiedFactsTx(ctx, conn, req, curLocalKey, prevAction, prevRoomKey, now, p.opts); err != nil {
+					return err
+				}
 			}
 			if stayedAfterMove {
 				dir := strings.TrimPrefix(intent.Command, NavMovePrefix)

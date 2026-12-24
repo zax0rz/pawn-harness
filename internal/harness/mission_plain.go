@@ -78,8 +78,15 @@ func plainMissionView(req mission.Request, log []missionLogEntry, way *missionWa
 	if len(exits) == 0 {
 		exits = append(exits, "none seen")
 	}
-	parts := []string{fmt.Sprintf("You are in: %s\nExits: %s\nYou carry: %d coins, %d bread, water skin %s",
-		cleanMissionLabel(cur.Room), strings.Join(exits, ", "), cur.Gold, cur.Bread, cur.Skin)}
+	top := []string{"You are in: " + cleanMissionLabel(cur.Room), "Exits: " + strings.Join(exits, ", ")}
+	if here := plainHere(cur); here != "" {
+		top = append(top, "Here with you: "+here)
+	}
+	if cur.Condition != nil {
+		top = append(top, plainCondition(*cur.Condition))
+	}
+	top = append(top, fmt.Sprintf("You carry: %d coins, %d bread, water skin %s", cur.Gold, cur.Bread, cur.Skin))
+	parts := []string{strings.Join(top, "\n")}
 	if reply := strings.Join(strings.Fields(sanitizeMissionReply(cur.Reply)), " "); reply != "" {
 		parts = append(parts, "The game just said:\n"+reply)
 	}
@@ -112,6 +119,39 @@ func plainMissionView(req mission.Request, log []missionLogEntry, way *missionWa
 		lines = append(lines, "(nothing yet)")
 	}
 	return strings.Join(append(parts, strings.Join(lines, "\n")), "\n\n")
+}
+
+// maxPlainHere bounds how many of the others in a room are named.
+const maxPlainHere = 12
+
+func plainHere(cur mission.Observation) string {
+	switch {
+	case cur.Dark():
+		return "too dark to see"
+	case cur.Here == nil:
+		return ""
+	case len(cur.Here) == 0:
+		return "nobody"
+	}
+	names := make([]string, 0, maxPlainHere+1)
+	for _, n := range cur.Here[:min(len(cur.Here), maxPlainHere)] {
+		names = append(names, cleanMissionLabel(n))
+	}
+	if more := len(cur.Here) - maxPlainHere; more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
+	}
+	return strings.Join(names, ", ")
+}
+
+func plainCondition(c mission.Condition) string {
+	s := fmt.Sprintf("Health %d of %d, movement %d of %d.", c.Health, c.MaxHealth, c.Movement, c.MaxMovement)
+	switch posture := cleanMissionLabel(c.Posture); {
+	case c.Fighting:
+		s += " You are in a fight."
+	case posture != "":
+		s += " You are " + posture + "."
+	}
+	return s
 }
 
 // plainMissionMap reads the game's own map out as a player would see it.

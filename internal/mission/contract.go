@@ -23,7 +23,26 @@ type Observation struct {
 	Fountain      bool
 	// Recall is true when the game would let this character recall now.
 	Recall bool
-	Reply  string
+	// Condition is nil when the game did not report it.
+	Condition *Condition
+	// Here names the others in the room. nil means unknown, empty means nobody.
+	Here  []string
+	Reply string
+}
+
+// DarkRoom is the room name of a place too dark to see. Its key only tells
+// apart the rooms walked through in the dark. It never says which room it is.
+const DarkRoom = "somewhere too dark to see"
+
+// Dark reports that the character cannot see the room it is in.
+func (o Observation) Dark() bool { return o.Room == DarkRoom }
+
+// Condition is how the character is doing, as a player reads it off the prompt.
+type Condition struct {
+	Health, MaxHealth     int
+	Movement, MaxMovement int
+	Posture               string // empty when the game did not say
+	Fighting              bool
 }
 type Request struct {
 	ID             string
