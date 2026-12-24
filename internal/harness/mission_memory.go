@@ -363,6 +363,8 @@ type missionScopeState struct {
 	SameActionStreak     int                  `json:"same_action_streak,omitempty"`
 	LastAction           string               `json:"last_action,omitempty"`
 	Refusals             []missionRefusal     `json:"refusals,omitempty"`
+	Log                  []missionLogEntry    `json:"log,omitempty"`
+	Way                  *missionWay          `json:"way,omitempty"`
 }
 
 func (s *missionScopeState) ensure() {

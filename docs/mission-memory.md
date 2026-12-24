@@ -85,7 +85,7 @@ err = mem.WarmSeed(ctx, mission.Scope{World: "lab-world", Character: "Pippin"}, 
 
 ## Prompt projection
 
-The prompt (`mission-prompt.v1`) contains:
+Live missions show the [plain view](mission.md#what-the-player-sees) by default. This section describes the detailed view, set with `PAWN_MISSION_VIEW=detailed`. Its prompt (`mission-prompt.v1`) contains:
 
 - `goal`, `ordered_steps` (task, verified `done`, decision `step`), `active_goal_survived`, `at_start_room`, `start_room`.
 - `current`: visible `room`, local `place` alias, `exits` (with `sign_untrusted`), verified `gold`, `bread`, `skin` (`empty`/`full`), `fountain_here`, `fresh_bread_quote`, `quote_note`.

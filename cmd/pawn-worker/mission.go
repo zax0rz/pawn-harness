@@ -179,7 +179,7 @@ func runMission(args []string) int {
 		defer func() { _ = db.Close() }()
 		return runSynthetic(ctx, host, db, dbPath, ma)
 	default:
-		spec.MaxSpend = st.MaxSpend
+		spec.Goal, spec.MaxSpend = st.Goal, st.MaxSpend
 		return runLive(ctx, host, spec, st.Spent, ma)
 	}
 }
@@ -273,7 +273,10 @@ func runLiveWith(ctx context.Context, d liveDeps, host *missionhost.Host, spec m
 		return missionFail(err)
 	}
 	// An owner who asked for a map gets it or an error, never a silent run without.
-	opts := harness.MissionPolicyOptions{Locate: host.Locate(ma.id)}
+	opts := harness.MissionPolicyOptions{Locate: host.Locate(ma.id), Plain: !cfg.Detailed}
+	if opts.Plain {
+		cfg.Instructions = harness.PlainMissionInstructions(spec.Goal)
+	}
 	if cfg.Map != "" {
 		m, err := mudletmap.Load(ctx, cfg.Map)
 		if err != nil {

@@ -44,6 +44,9 @@ type MissionPolicyOptions struct {
 	// the character is in now. Requests carry no room keys, so the host places
 	// the character. Nil means the character explores without a map.
 	GameMap func(context.Context) (mudletmap.View, bool)
+	// Plain shows the model what a player would see and a log of this mission,
+	// as text, in place of the JSON projection. What is recorded is the same.
+	Plain bool
 }
 
 func (o MissionPolicyOptions) withDefaults() MissionPolicyOptions {
@@ -260,6 +263,8 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 		req.Current.Price, req.Current.Fountain, req.Current.Reply)
 
 	var prompt missionPrompt
+	var log []missionLogEntry
+	var way *missionWay
 	var curLocalKey string
 	err := p.mem.writeTx(ctx, func(conn *sql.Conn) error {
 		st, err := loadMissionScopeTx(ctx, conn, req.Spec.Scope)
@@ -318,6 +323,7 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 
 		var view *MementoView
 		if st.LastIngestKey != ingestKey {
+			st.logRoom(req)
 			if req.Steps == 0 {
 				st.Map.Trail = nil
 				st.Map.Walk = &originWalk{OriginID: st.ActiveGoal.StartRoomKey}
@@ -328,6 +334,11 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 				prevAction = missionHistoryAction(req.History[len(req.History)-1])
 			}
 			intent := resolveMissionMoveIntent(st, req.ID, req.Steps, prevAction)
+			walked := ""
+			if intent != nil {
+				walked = strings.TrimPrefix(intent.Command, NavMovePrefix)
+			}
+			st.walkWay(req.ID, st.ActiveGoal.StartRoomKey, st.ActiveGoal.StartRoom, curLocalKey, cleanMissionLabel(req.Current.Room), walked)
 			stayedAfterMove := intent != nil && curLocalKey == st.LastRoomKey
 			prevRoomKey := st.LastRoomKey
 
@@ -412,6 +423,7 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 			}
 		}
 		prompt = projectMissionPrompt(st, view, facts, req, curLocalKey, now, survived, p.opts)
+		log, way = st.Log, st.Way
 		return nil
 	})
 	if err != nil {
@@ -425,13 +437,19 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 		}
 	}
 
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(prompt); err != nil {
-		return "", err
+	var text string
+	if p.opts.Plain {
+		text = plainMissionView(req, log, way, prompt.GameMap)
+	} else {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(prompt); err != nil {
+			return "", err
+		}
+		text = strings.TrimSuffix(buf.String(), "\n")
 	}
-	choice, err := p.choose(ctx, strings.TrimSuffix(buf.String(), "\n"), slices.Clone(req.Options))
+	choice, err := p.choose(ctx, text, slices.Clone(req.Options))
 	if err != nil {
 		return "", err
 	}
@@ -456,6 +474,7 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 		} else {
 			st.PendingMove = nil
 		}
+		st.logChoice(req, choice)
 		return saveMissionScopeTx(ctx, conn, req.Spec.Scope, st, now)
 	})
 	if err != nil {
