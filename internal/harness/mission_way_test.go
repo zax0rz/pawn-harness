@@ -61,3 +61,47 @@ func TestMissionWay(t *testing.T) {
 		})
 	}
 }
+
+func TestMissionCameFrom(t *testing.T) {
+	st := &missionScopeState{}
+	for i, s := range []struct{ key, walked, want string }{
+		{"a", "", ""},
+		{"b", "east", "west"},
+		{"b", "", "west"},      // looked, or asked for help
+		{"b", "north", "west"}, // refused move
+		{"a", "west", "east"},  // stepped back
+		{"c", "up", "down"},
+		{"t", "", ""}, // recall
+		{"a", "south", "north"},
+	} {
+		st.walkWay("r1", "rk-a", "Avenue", "rk-"+s.key, "Avenue", s.walked)
+		if got := st.Way.cameFrom(); got != s.want {
+			t.Fatalf("stop %d: %q, want %q", i, got, s.want)
+		}
+	}
+	st.walkWay("r2", "rk-a", "Avenue", "rk-a", "Avenue", "")
+	if got := st.Way.cameFrom(); got != "" {
+		t.Fatalf("a new mission kept the old direction: %q", got)
+	}
+}
+
+func TestMissionWayBack(t *testing.T) {
+	st := &missionScopeState{}
+	const to = "To go back to the room where you started, the way you came: "
+	for i, s := range []struct{ key, name, walked, want string }{
+		{"a", "Avenue", "", ""},
+		{"b", "Avenue", "east", to + "west."},
+		{"c", "Avenue", "east", to + "west 2."},
+		{"d", "Avenue", "south", to + "north, west 2."},
+		{"d", "Avenue", "west", to + "north, west 2."}, // refused move
+		{"c", "Avenue", "north", to + "west 2."},
+		{"t", "Temple", "", ""}, // recall
+		{"s", "Square", "up", "To go back to Temple, the way you came: down."},
+		{"x", "Cave", "enter", ""}, // no known way to turn that round
+	} {
+		st.walkWay("r1", "rk-a", "Avenue", "rk-"+s.key, s.name, s.walked)
+		if got := st.Way.back(); got != s.want {
+			t.Fatalf("stop %d: %q, want %q", i, got, s.want)
+		}
+	}
+}

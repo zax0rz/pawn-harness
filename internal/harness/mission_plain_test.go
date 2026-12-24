@@ -62,7 +62,7 @@ Your log so far, oldest first. You started in the first room.
 	p = open()
 	defer func() { _ = p.Close() }()
 	if got, want := ask("r1", 2, gate, "look", "look"), `You are in: Gate
-Exits: south (sign: Wall Road), east
+Exits: south (sign: Wall Road) (you just came from there), east
 You carry: 20 coins, 0 bread, water skin empty
 
 The game just said:
@@ -71,6 +71,8 @@ A gate. The guide told you at step 1: b go east /b
 The guide told you at step 2: The well is south.
 
 The way you walked here from the room where you started: north.
+
+To go back to the room where you started, the way you came: south.
 
 Steps left: 22
 

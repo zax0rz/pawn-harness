@@ -101,7 +101,9 @@ Before connecting, the worker checks that the mission's `world` equals `PAWN_MIS
 
 By default each decision shows the model what a player would see: the room, its exits and signs, what the character carries, what the game last said, the supervisor's answers and the steps left. Below that is a log of every room and choice in this mission, with outcomes such as `list (price 3)` or `finish (blocked: not home)`. The view describes. It does not work out routes to places, tick off tasks or suggest an option. The menu and the guards are the same in both views.
 
-One line recalls the way the character walked here, for example `north 6, west 6, north`. It holds only what a player would remember: stepping back into the room just left takes that move off, and so does returning to a room whose name appears once on the way. Reaching a familiar room by another road among rooms with the same name is not pointed out. After a recall, or any other arrival without walking, the line starts again from there. It says how the character came, never which way to go.
+One line recalls the way the character walked here, for example `north 6, west 6, north`. It holds only what a player would remember: stepping back into the room just left takes that move off, and so does returning to a room whose name appears once on the way. Reaching a familiar room by another road among rooms with the same name is not pointed out. After a recall, or any other arrival without walking, the line starts again from there. A second line turns the same memory round: `To go back to the room where you started, the way you came: south, east 6, south 6.` It is left out when a step has no known opposite. Neither line uses a map or knows a shorter way.
+
+The exit the character just came through is marked `(you just came from there)`. It stays on the menu. The mark goes by the last move that changed rooms, and there is none at the start or after a recall.
 
 The log is stored with the character's memory, so it survives a worker restart. It keeps the starting room and the latest 99 lines.
 

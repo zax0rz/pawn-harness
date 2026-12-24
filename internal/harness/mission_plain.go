@@ -63,11 +63,15 @@ func PlainMissionInstructions(goal string) string {
 // Game text is cleaned to a single line, so it cannot imitate a section.
 func plainMissionView(req mission.Request, log []missionLogEntry, way *missionWay, gameMap *missionPromptMap) string {
 	cur := req.Current
+	came := way.cameFrom()
 	exits := make([]string, 0, len(cur.Exits))
 	for _, e := range cur.Exits {
 		exit := e.Direction
 		if sign := cleanMissionLabel(e.Name); sign != "" {
 			exit += " (sign: " + sign + ")"
+		}
+		if came != "" && e.Direction == came {
+			exit += " (you just came from there)"
 		}
 		exits = append(exits, exit)
 	}
@@ -84,8 +88,10 @@ func plainMissionView(req mission.Request, log []missionLogEntry, way *missionWa
 			parts = append(parts, fmt.Sprintf("The guide told you at step %d: %s", h.Step, h.Answer))
 		}
 	}
-	if line := way.String(); line != "" {
-		parts = append(parts, line)
+	for _, line := range []string{way.String(), way.back()} {
+		if line != "" {
+			parts = append(parts, line)
+		}
 	}
 	if gameMap != nil {
 		parts = append(parts, plainMissionMap(gameMap))

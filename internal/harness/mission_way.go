@@ -13,6 +13,9 @@ type missionWay struct {
 	From  missionWayRoom   `json:"from"`
 	Moved bool             `json:"moved,omitempty"` // From is not the start: the character arrived without walking
 	Steps []missionWayStep `json:"steps,omitempty"`
+	// Walked is the move that led into this room, empty at the start and after
+	// arriving without walking.
+	Walked string `json:"walked,omitempty"`
 }
 
 type missionWayRoom struct {
@@ -47,6 +50,7 @@ func (w *missionWay) step(at missionWayRoom, walked string) {
 		*w = missionWay{RunID: w.RunID, From: at, Moved: true}
 		return
 	}
+	w.Walked = walked
 	if last > 0 && rooms[last-1].Key == at.Key {
 		if back, ok := oppositeDirection(w.Steps[last-1].Direction); ok && back == walked {
 			w.Steps = w.Steps[:last-1]
@@ -70,7 +74,7 @@ func (w *missionWay) step(at missionWayRoom, walked string) {
 	w.Steps = append(w.Steps, missionWayStep{Direction: walked, To: at})
 }
 
-// String tells how the character came. It never says which way to go.
+// String tells how the character came.
 func (w *missionWay) String() string {
 	if w == nil {
 		return ""
@@ -81,22 +85,62 @@ func (w *missionWay) String() string {
 		}
 		return "You are in the room where you started."
 	}
+	dirs := make([]string, len(w.Steps))
+	for i, st := range w.Steps {
+		dirs[i] = st.Direction
+	}
+	from := "the room where you started"
+	if w.Moved {
+		from = w.From.Name + ", where you arrived without walking"
+	}
+	return "The way you walked here from " + from + ": " + missionLegs(dirs) + "."
+}
+
+// cameFrom is the direction the character came from, or empty. A player knows
+// this from the last move alone, so it goes by direction, not by room key.
+func (w *missionWay) cameFrom() string {
+	if w == nil {
+		return ""
+	}
+	back, _ := oppositeDirection(w.Walked)
+	return back
+}
+
+// back is the same memory turned round. It is empty when there is nothing to
+// walk back or a step has no known opposite.
+func (w *missionWay) back() string {
+	if w == nil || len(w.Steps) == 0 {
+		return ""
+	}
+	dirs := make([]string, 0, len(w.Steps))
+	for i := len(w.Steps) - 1; i >= 0; i-- {
+		dir, ok := oppositeDirection(w.Steps[i].Direction)
+		if !ok {
+			return ""
+		}
+		dirs = append(dirs, dir)
+	}
+	to := "the room where you started"
+	if w.Moved {
+		to = w.From.Name
+	}
+	return "To go back to " + to + ", the way you came: " + missionLegs(dirs) + "."
+}
+
+// missionLegs shortens a walk to "north 6, west".
+func missionLegs(dirs []string) string {
 	var legs []string
-	for i := 0; i < len(w.Steps); {
+	for i := 0; i < len(dirs); {
 		j := i
-		for j < len(w.Steps) && w.Steps[j].Direction == w.Steps[i].Direction {
+		for j < len(dirs) && dirs[j] == dirs[i] {
 			j++
 		}
-		leg := w.Steps[i].Direction
+		leg := dirs[i]
 		if j-i > 1 {
 			leg += fmt.Sprintf(" %d", j-i)
 		}
 		legs = append(legs, leg)
 		i = j
 	}
-	from := "the room where you started"
-	if w.Moved {
-		from = w.From.Name + ", where you arrived without walking"
-	}
-	return "The way you walked here from " + from + ": " + strings.Join(legs, ", ") + "."
+	return strings.Join(legs, ", ")
 }
