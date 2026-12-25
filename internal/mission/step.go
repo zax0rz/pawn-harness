@@ -189,13 +189,14 @@ func (s *Store) step(ctx context.Context, id string, w World, p Policy, pauseOnF
 	viewRevision := row.Revision
 	// I/O bounds use real time; ledger times use the injected clock.
 	pctx, cancelPolicy := context.WithDeadline(ctx, time.Now().Add(s.leaseTTL*2/3))
-	choice, perr := p.Choose(pctx, req)
+	offered := &Choice{Options: req.Options}
+	choice, perr := p.Choose(context.WithValue(pctx, choiceKey{}, offered), req)
 	cancelPolicy()
 	choice = strings.TrimSpace(choice)
 
 	// The recording transaction must complete even when the caller cancelled
 	// during the policy call; the cancellation itself withholds the decision.
-	dec, err := s.decideTx(context.WithoutCancel(ctx), id, token, viewRevision, req, choice, perr, ctx.Err() != nil)
+	dec, err := s.decideTx(context.WithoutCancel(ctx), id, token, viewRevision, req, offered, choice, perr, ctx.Err() != nil)
 	if err != nil {
 		return Status{}, err
 	}
@@ -339,7 +340,7 @@ type decideResult struct {
 
 // decideTx records the proposal, charges the step and reserves the command.
 // The decision is fenced by lease token and by the revision the policy saw.
-func (s *Store) decideTx(ctx context.Context, id, token string, viewRevision int64, req Request, choice string, perr error, cancelled bool) (decideResult, error) {
+func (s *Store) decideTx(ctx context.Context, id, token string, viewRevision int64, req Request, offered *Choice, choice string, perr error, cancelled bool) (decideResult, error) {
 	out := decideResult{}
 	err := s.write(ctx, func(conn *sql.Conn) error {
 		row, err := loadMission(ctx, conn, id)
@@ -459,7 +460,10 @@ func (s *Store) decideTx(ctx context.Context, id, token string, viewRevision int
 		if err := saveMission(ctx, conn, row, now); err != nil {
 			return err
 		}
-		return appendEvents(ctx, conn, row, events, now)
+		if err := appendEvents(ctx, conn, row, events, now); err != nil {
+			return err
+		}
+		return saveChoice(ctx, conn, id, events[0].Seq, offered)
 	})
 	return out, err
 }

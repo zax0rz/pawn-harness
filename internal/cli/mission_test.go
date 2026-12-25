@@ -78,3 +78,19 @@ func TestMissionCLIFlow(t *testing.T) {
 		t.Fatalf("strict decode: code %d opened %d->%d", code, before, opened)
 	}
 }
+
+func TestMissionModelsNeedsNoStore(t *testing.T) {
+	t.Setenv("PAWN_GEMINI_API_KEY", "secret-gemini")
+	t.Setenv("TYPESAFE_API_KEY", "")
+	open := func() (*missionhost.Host, error) {
+		t.Fatal("opened the store")
+		return nil, nil
+	}
+	code, out := runMissionCLI(t, open, "mission.models", `{}`)
+	if code != 0 || !strings.Contains(out, `"id":"gemini"`) || !strings.Contains(out, `"has_key":true`) || strings.Contains(out, "secret-gemini") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if code, _ = runMissionCLI(t, open, "mission.models", `{"key":"x"}`); code != 2 {
+		t.Fatalf("accepted a key: %d", code)
+	}
+}

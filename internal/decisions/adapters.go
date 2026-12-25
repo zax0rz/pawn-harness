@@ -34,6 +34,16 @@ var (
 	_                  Provider = (*Adapter)(nil)
 )
 
+// StatusError is a refusal by the provider's server.
+type StatusError struct {
+	Provider string
+	Status   int
+}
+
+func (e StatusError) Error() string {
+	return fmt.Sprintf("%s: unexpected HTTP status %d", e.Provider, e.Status)
+}
+
 type Request struct {
 	Input        string            `json:"input"`
 	Instructions string            `json:"instructions"`
@@ -172,7 +182,7 @@ func (a *Adapter) Decide(ctx context.Context, req Request) (Result, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Result{}, fmt.Errorf("%s: unexpected HTTP status %d", a.provider, resp.StatusCode)
+		return Result{}, StatusError{Provider: a.provider, Status: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, a.maxBody+1))
 	if err != nil {

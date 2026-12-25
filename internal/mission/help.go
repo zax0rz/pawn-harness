@@ -39,6 +39,10 @@ func helpQuestion(row *missionRow) string {
 	}
 	q := fmt.Sprintf("Stuck trying to %s. In: %s. Exits: %s. Carrying: %d coins, %s, water skin %s.",
 		task, sanitizeText(o.Room, 80), strings.Join(exits, ", "), o.Gold, loaves, o.Skin)
+	// The game often says why, and only the character heard it.
+	if n := len(row.History); n > 0 && strings.HasSuffix(row.History[n-1], noMovement) && o.Reply != "" {
+		q += fmt.Sprintf(" The game said: \"%s\"", sanitizeText(strings.ReplaceAll(o.Reply, `"`, "'"), helpReplyRunes))
+	}
 	if recent := tail(row.History, helpRecentCount); len(recent) > 0 {
 		q += " Last tried: " + strings.Join(recent, "; ") + "."
 	}
@@ -74,7 +78,7 @@ func (s *Store) Answer(ctx context.Context, id, text string) (Status, error) {
 			return newError(CodeConflict, ErrNoQuestion.Message, ErrNoQuestion)
 		}
 		now := s.now()
-		events := []Event{{Kind: KindControl, Action: actionAnswer, Reason: text, Step: row.Steps}}
+		events := []Event{{Kind: KindControl, Action: ActionAnswer, Reason: text, Step: row.Steps}}
 		row.Progress.Help[n-1].Answer = text
 		row.State, row.Reason = StateActive, ""
 		if now.After(row.Spec.Deadline) {

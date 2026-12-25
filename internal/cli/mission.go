@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"os"
 
 	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/missionhost"
@@ -17,8 +18,16 @@ func runMission(ctx context.Context, open MissionOpener, op string, raw []byte) 
 		events *missionhost.EventsRequest
 		answer *missionhost.AnswerRequest
 		wait   *missionhost.WaitRequest
+		watch  *missionhost.DecisionsRequest
 	)
 	switch op {
+	case "mission.models":
+		// Asks about the owner's environment, so it needs no mission store.
+		var req missionhost.ModelsRequest
+		if err := decodeStrict(raw, &req); err != nil {
+			return nil, err
+		}
+		return missionhost.Models(ctx, os.Getenv, req)
 	case "mission.assign":
 		assign = &missionhost.AssignRequest{}
 		if err := decodeStrict(raw, assign); err != nil {
@@ -37,6 +46,11 @@ func runMission(ctx context.Context, open MissionOpener, op string, raw []byte) 
 	case "mission.wait":
 		wait = &missionhost.WaitRequest{}
 		if err := decodeStrict(raw, wait); err != nil {
+			return nil, err
+		}
+	case "mission.decisions":
+		watch = &missionhost.DecisionsRequest{}
+		if err := decodeStrict(raw, watch); err != nil {
 			return nil, err
 		}
 	case "mission.status", "mission.pause", "mission.resume", "mission.stop", "mission.takeover":
@@ -63,6 +77,8 @@ func runMission(ctx context.Context, open MissionOpener, op string, raw []byte) 
 		return h.Answer(ctx, *answer)
 	case wait != nil:
 		return h.Wait(ctx, *wait)
+	case watch != nil:
+		return h.Decisions(ctx, *watch)
 	}
 	switch op {
 	case "mission.status":

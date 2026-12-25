@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	modelName    = "gemini-decision-2"
+	modelName    = Model
 	questionName = "action"
 
 	apiBaseURL = "https://generativelanguage.googleapis.com"
@@ -46,6 +46,9 @@ var (
 	errResponseTooLarge   = errors.New("gemini decision: response body exceeds size limit")
 	errRetryBlocked       = errors.New("gemini decision: retries are not allowed")
 )
+
+// Model is the one model this package asks.
+const Model = "gemini-decision-2"
 
 // Result holds the validated outcome of a single Gemini Decision 2 choice call.
 type Result struct {
