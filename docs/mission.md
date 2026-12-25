@@ -24,6 +24,7 @@ Every operation reads one JSON object and writes one JSON line, with the same ex
 | `mission.events` | `id`, `after`, optional `limit` (default 100, max 500), optional `wait_ms` (max 30000) | Events with `seq > after`, in order. With `wait_ms`, an empty page waits up to that long for the next event unless the mission is terminal. |
 | `mission.answer` | `id`, `text` (1–400 characters) | Answers the open question and resumes the mission. `conflict` when no question is open. |
 | `mission.decisions` | `id`, or `world`, `character` and optional `at` (RFC 3339, default now) | CLI only. The owner's view of one mission: every option with the model's odds, the choice and the game's reply. See [Watching the decisions](#watching-the-decisions). |
+| `mission.models` | optional `check`, a model id | CLI only. Which models can play here, and whether one answers. See [Checking the models](#checking-the-models). |
 | `mission.wait` | `id`, optional `timeout_s` (default 3600, max 86400), optional `stall_s` (default 300) | CLI only. Blocks until the mission needs attention, then prints `why` and the status. |
 | `mission.pause` | `id` | `active` → `paused`. The worker dispatches nothing while paused. |
 | `mission.resume` | `id` | `paused` → `active`, or hands back after `takeover`. Dispatches nothing itself. |
@@ -55,6 +56,16 @@ echo '{"world":"WORLD","character":"NAME"}' | PAWN_MISSION=1 PAWN_DB=/abs/pawn.d
 It returns the steps so far, oldest first. Each has the room, the `options` with their `odds`, the `choice`, `blocked` when the harness did not send it, the `result`, the game's `reply` and any `question` and `answer`. With `world` and `character` it picks the last mission started by `at`, so a recording can find the mission that was running then. If there was none, `id` is empty. Odds are missing when the policy gave none, and steps recorded by older versions have no options.
 
 This is the only operation that carries model output and game replies. Replies can quote other players. It is not offered over MCP, and its output should stay on the owner's machine.
+
+### Checking the models
+
+`mission.models` lists the models that can play a mission and whether the environment holds a key for each. It never prints a key. Like `mission.decisions` it is for the owner and is not offered over MCP.
+
+```sh
+echo '{"check":"jev"}' | PAWN_MISSION=1 PAWN_DB=/abs/pawn.db TYPESAFE_API_KEY=... pawn mission.models --json
+```
+
+Each model has an `id` for `PAWN_MISSION_MODEL`, a `name`, the `key_name` it needs and `has_key`. With `check`, that model answers one small made-up question. It then has `works` and `latency_ms`, or a `problem` in plain words. A check is a real call and may cost a fraction of a cent. Without `check`, nothing is sent.
 
 ### Being woken
 
@@ -95,7 +106,7 @@ Run it detached with your own process tool, for example `setsid -f pawn-worker �
 
 ### Live Dark Pawns world (owner opt-in)
 
-`--mission-world darkpawns` plays the configured local character through the existing `darkpawns.Connect` session. It uses the scoped mission memory and Gemini Decision 2 through `internal/gemini.Decide`. Everything comes from the owner's environment. No client can set a path, credential, provider or scope.
+`--mission-world darkpawns` plays the configured local character through the existing `darkpawns.Connect` session. It uses the scoped mission memory and a decision model, Gemini Decision 2 unless `PAWN_MISSION_MODEL` says otherwise. Everything comes from the owner's environment. No client can set a path, credential, provider or scope.
 
 | Variable | Meaning |
 | --- | --- |
@@ -103,7 +114,8 @@ Run it detached with your own process tool, for example `setsid -f pawn-worker �
 | `PAWN_MISSION_WORLD` | Owner-bound opaque world id. Must not start with `synthetic`. |
 | `DP_CHAR_NAME`, `DP_CHAR_PASS`, `DP_HOST=127.0.0.1`, `DP_PORT`, `PAWN_DP_MCP` | Existing Dark Pawns session configuration ([darkpawns.md](darkpawns.md)). |
 | `PAWN_MISSION_MEMORY` | Optional absolute path for the character's mission memory. Defaults to `PAWN_DB`, where memory uses its own tables. |
-| `PAWN_GEMINI_API_KEY` | Decision key. |
+| `PAWN_MISSION_MODEL` | Who chooses: `gemini` (Gemini Decision 2, the default) or `jev` (Jev). |
+| `PAWN_GEMINI_API_KEY` or `TYPESAFE_API_KEY` | Key for the chosen model. |
 | `PAWN_MISSION_MAP` | Optional map from the game. See [The game's own map](#the-games-own-map). |
 | `PAWN_MISSION_VIEW` | What the model is shown: `plain` (default) or `detailed`. See [What the player sees](#what-the-player-sees). |
 | `PAWN_MISSION_MODEL_CALLS` | Model calls per worker process, 1–200 (default 40). |

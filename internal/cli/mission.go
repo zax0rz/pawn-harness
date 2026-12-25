@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"os"
 
 	"github.com/zax0rz/pawn-harness/internal/harness"
 	"github.com/zax0rz/pawn-harness/internal/missionhost"
@@ -20,6 +21,13 @@ func runMission(ctx context.Context, open MissionOpener, op string, raw []byte) 
 		watch  *missionhost.DecisionsRequest
 	)
 	switch op {
+	case "mission.models":
+		// Asks about the owner's environment, so it needs no mission store.
+		var req missionhost.ModelsRequest
+		if err := decodeStrict(raw, &req); err != nil {
+			return nil, err
+		}
+		return missionhost.Models(ctx, os.Getenv, req)
 	case "mission.assign":
 		assign = &missionhost.AssignRequest{}
 		if err := decodeStrict(raw, assign); err != nil {
