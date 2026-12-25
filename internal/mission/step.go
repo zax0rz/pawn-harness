@@ -397,6 +397,15 @@ func (s *Store) decideTx(ctx context.Context, id, token string, viewRevision int
 			case !slices.Contains(req.Options, choice):
 				proposed.Reason = "invalid option"
 				appendHistory(row, "invalid option")
+			case choice == OptFinish && OwnWords(row.Spec.Goal):
+				proposed.Reason = "accepted"
+				q := doneQuestion(row)
+				row.Progress.Help = append(row.Progress.Help, Help{Step: row.Steps, Question: q, AskedAt: now, Done: true})
+				row.Progress.Tries = nil
+				row.State = StatePaused
+				row.Reason = ReasonDone
+				appendHistory(row, choice)
+				events = append(events, Event{Kind: KindControl, Action: choice, Reason: q, Step: row.Steps})
 			case choice == OptFinish:
 				if why := completionReason(row); why != "" {
 					proposed.Reason = "rejected: " + why

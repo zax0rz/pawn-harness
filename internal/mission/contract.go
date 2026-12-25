@@ -76,10 +76,17 @@ type Help struct {
 	Question string    `json:"question"`
 	Answer   string    `json:"answer,omitempty"`
 	AskedAt  time.Time `json:"asked_at"`
+	// Done marks a claim that the goal is reached, for the supervisor to check.
+	Done bool `json:"done,omitempty"`
 }
 
 // NeedsHelp reports that the mission is paused on an unanswered question.
-func (s Status) NeedsHelp() bool { return s.State == StatePaused && s.Reason == ReasonHelp }
+func (s Status) NeedsHelp() bool {
+	return s.State == StatePaused && (s.Reason == ReasonHelp || s.Reason == ReasonDone)
+}
+
+// SaysDone reports that the open question is whether the goal is reached.
+func (s Status) SaysDone() bool { return s.State == StatePaused && s.Reason == ReasonDone }
 
 type World interface {
 	Observe(context.Context) (Observation, error)

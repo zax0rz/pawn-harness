@@ -1,6 +1,6 @@
 # Missions (opt-in pilot)
 
-A mission asks one character to complete two goals in a fixed order and return to where it started: fill a water skin at a fountain and buy one loaf of bread (`water-bread`), or the same in the opposite order (`bread-water`). The mission store owns budgets, guards, verification and state. See [mission-store.md](mission-store.md). This page covers the client and worker interface.
+A mission asks one character to complete two goals in a fixed order and return to where it started: fill a water skin at a fountain and buy one loaf of bread (`water-bread`), or the same in the opposite order (`bread-water`). It can also be given [a goal in your own words](#goals-in-your-own-words). The mission store owns budgets, guards, verification and state. See [mission-store.md](mission-store.md). This page covers the client and worker interface.
 
 Missions are off by default. Nothing plays in the background. A client can assign, inspect and control a mission. Only a `pawn-worker` that the owner launches for a specific mission id sends game commands.
 
@@ -22,7 +22,7 @@ Every operation reads one JSON object and writes one JSON line, with the same ex
 | `mission.assign` | `world`, `character`, `goal`, `max_steps`, `max_spend`, `deadline` | Starts a mission. Never touches the game. |
 | `mission.status` | `id` | Persisted state, progress, limits and `cursor`. |
 | `mission.events` | `id`, `after`, optional `limit` (default 100, max 500), optional `wait_ms` (max 30000) | Events with `seq > after`, in order. With `wait_ms`, an empty page waits up to that long for the next event unless the mission is terminal. |
-| `mission.answer` | `id`, `text` (1–400 characters) | Answers the open question and resumes the mission. `conflict` when no question is open. |
+| `mission.answer` | `id`, `text` (1–400 characters), or `id`, `done: true` | Answers the open question and resumes the mission. `done` agrees that a goal in your own words is reached and ends it (`completed`). `conflict` when no question is open. |
 | `mission.decisions` | `id`, or `world`, `character` and optional `at` (RFC 3339, default now) | CLI only. The owner's view of one mission: every option with the model's odds, the choice and the game's reply. See [Watching the decisions](#watching-the-decisions). |
 | `mission.models` | optional `check`, a model id | CLI only. Which models can play here, and whether one answers. See [Checking the models](#checking-the-models). |
 | `mission.wait` | `id`, optional `timeout_s` (default 3600, max 86400), optional `stall_s` (default 300) | CLI only. Blocks until the mission needs attention, then prints `why` and the status. |
@@ -31,9 +31,21 @@ Every operation reads one JSON object and writes one JSON line, with the same ex
 | `mission.stop` | `id` | Ends the mission (`stopped`). |
 | `mission.takeover` | `id` | A human controls the character. No dispatch until `resume` or `stop`. |
 
-Assign rules: `world` and `character` are opaque printable identifiers of at most 128 bytes and the mission is bound to exactly that pair. `goal` is `water-bread` or `bread-water`. `max_steps` counts decisions (1–500). `max_spend` is in game coins (0–100000). `deadline` is an absolute RFC 3339 UTC time ending in `Z`, in the future and at most 7 days ahead.
+Assign rules: `world` and `character` are opaque printable identifiers of at most 128 bytes and the mission is bound to exactly that pair. `goal` is `water-bread`, `bread-water` or 2 or more words of your own, at most 200 characters. `max_steps` counts decisions (1–500). `max_spend` is in game coins (0–100000). `deadline` is an absolute RFC 3339 UTC time ending in `Z`, in the future and at most 7 days ahead.
 
 States: `active`, `paused`, `takeover` and `unknown` are open. `completed`, `stopped`, `exhausted` and `escalated` are terminal (`terminal: true`). `unknown` means a dispatched command's outcome could not be verified. The store will not dispatch again until a human takes over.
+
+### Goals in your own words
+
+A goal such as `find the temple` is shown to the model as you wrote it. The store cannot check it, so the character cannot finish alone. When it chooses `finish`, the mission pauses with reason `says it is done`, and the status has both `needs_help` and `says_done`. Then:
+
+- `mission.answer` with `done: true` agrees and completes the mission.
+- `mission.answer` with `text` says what is missing, and the character carries on.
+- `mission.resume` carries on without saying why.
+
+It may choose `finish` again after three more decisions. These claims do not use up its three questions.
+
+What the character can do is unchanged: walk, look, list prices, buy bread, fill its water skin, wait, recall and ask. It cannot fight, open doors or pick things up. Steps, coins and the deadline are limited as before, and it may start out carrying bread or water. `buy bread` and `fill skin fountain` appear only where they would work. The live worker needs the plain view for these goals, and the synthetic world does not play them.
 
 ### Asking for help
 

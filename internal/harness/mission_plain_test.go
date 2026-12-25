@@ -229,3 +229,19 @@ func TestPlainMissionViewThroughTheDark(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnWordsGoalNeedsThePlainView(t *testing.T) {
+	const goal = `find "the" temple`
+	if got := PlainMissionInstructions(goal); !strings.Contains(got, `this goal: "find 'the' temple".`) || strings.Contains(got, "bread") {
+		t.Fatalf("instructions: %s", got)
+	}
+	here := roomObs("rk-1", "Lane", 20, mission.Exit{Direction: "north"})
+	req := mission.Request{ID: "r", Spec: testSpec("w", "Pippin", goal), Start: here, Current: here, Options: missionTestOptions}
+	for _, plain := range []bool{true, false} {
+		p := NewMissionPolicyWithOptions(filepath.Join(t.TempDir(), "mem.db"), MissionPolicyOptions{Plain: plain}, func(context.Context, string, []string) (string, error) { return "move north", nil })
+		if _, err := p.Choose(t.Context(), req); (err == nil) != plain {
+			t.Errorf("plain=%t: %v", plain, err)
+		}
+		_ = p.Close()
+	}
+}

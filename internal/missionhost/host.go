@@ -25,8 +25,8 @@ const (
 	EnvMission = "PAWN_MISSION"
 	EnvDB      = "PAWN_DB"
 
-	GoalWaterBread = "water-bread"
-	GoalBreadWater = "bread-water"
+	GoalWaterBread = mission.GoalWaterBread
+	GoalBreadWater = mission.GoalBreadWater
 
 	maxScopeLen      = 128
 	maxMissionSteps  = 500
@@ -47,6 +47,7 @@ type Engine interface {
 	Get(ctx context.Context, id string) (mission.Status, error)
 	Control(ctx context.Context, id, verb string) (mission.Status, error)
 	Answer(ctx context.Context, id, text string) (mission.Status, error)
+	Confirm(ctx context.Context, id string) (mission.Status, error)
 	Events(ctx context.Context, id string, after int64) ([]mission.Event, error)
 	Step(ctx context.Context, id string, w mission.World, p mission.Policy) (mission.Status, error)
 }
@@ -124,7 +125,7 @@ func OpenFromEnv(getenv func(string) string) (*Host, error) {
 type AssignRequest struct {
 	World     string `json:"world" jsonschema:"opaque world identifier owned by the operator"`
 	Character string `json:"character" jsonschema:"opaque character identifier within the world"`
-	Goal      string `json:"goal" jsonschema:"ordered goal: water-bread or bread-water"`
+	Goal      string `json:"goal" jsonschema:"water-bread, bread-water, or a goal in your own words (2 or more words, at most 200 characters) that you confirm when the character says it is done"`
 	MaxSteps  int    `json:"max_steps" jsonschema:"maximum policy decisions"`
 	MaxSpend  int    `json:"max_spend" jsonschema:"maximum game coins to spend"`
 	Deadline  string `json:"deadline" jsonschema:"absolute UTC deadline, RFC 3339 ending in Z"`
@@ -184,8 +185,10 @@ type PublicStatus struct {
 	Start     *PublicObservation `json:"start,omitempty"`
 	Current   *PublicObservation `json:"current,omitempty"`
 	// NeedsHelp is true while the last question in Help waits for an answer.
-	NeedsHelp bool         `json:"needs_help"`
-	Help      []PublicHelp `json:"help,omitempty"`
+	NeedsHelp bool `json:"needs_help"`
+	// SaysDone is true while that question is whether the goal is reached.
+	SaysDone bool         `json:"says_done"`
+	Help     []PublicHelp `json:"help,omitempty"`
 }
 
 // PublicHelp is one question from the character. Question quotes game text,
@@ -248,8 +251,9 @@ func (h *Host) validateAssign(req AssignRequest) (mission.Spec, error) {
 	if !validScope(req.World) || !validScope(req.Character) {
 		return mission.Spec{}, harness.InvalidError("world and character must be non-empty printable identifiers")
 	}
-	if req.Goal != GoalWaterBread && req.Goal != GoalBreadWater {
-		return mission.Spec{}, harness.InvalidError("goal must be water-bread or bread-water")
+	goal, err := mission.CleanGoal(req.Goal)
+	if err != nil {
+		return mission.Spec{}, classify(err)
 	}
 	if req.MaxSteps < 1 || req.MaxSteps > maxMissionSteps {
 		return mission.Spec{}, harness.InvalidError("max_steps must be between 1 and 500")
@@ -273,7 +277,7 @@ func (h *Host) validateAssign(req AssignRequest) (mission.Spec, error) {
 	}
 	return mission.Spec{
 		Scope:    mission.Scope{World: req.World, Character: req.Character},
-		Goal:     req.Goal,
+		Goal:     goal,
 		MaxSteps: req.MaxSteps,
 		MaxSpend: req.MaxSpend,
 		Deadline: dl.UTC(),
@@ -482,7 +486,7 @@ func Project(st mission.Status) PublicStatus {
 	if !st.Spec.Deadline.IsZero() {
 		ps.Deadline = st.Spec.Deadline.UTC().Format(time.RFC3339)
 	}
-	ps.NeedsHelp = st.NeedsHelp()
+	ps.NeedsHelp, ps.SaysDone = st.NeedsHelp(), st.SaysDone()
 	for _, q := range st.Help {
 		ps.Help = append(ps.Help, PublicHelp{
 			Step: q.Step, Question: boundText(q.Question, keys, maxHelpRunes), Answer: boundText(q.Answer, keys, maxHelpRunes),

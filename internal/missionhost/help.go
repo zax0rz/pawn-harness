@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/zax0rz/pawn-harness/internal/harness"
+	"github.com/zax0rz/pawn-harness/internal/mission"
 )
 
 const (
@@ -17,7 +18,9 @@ const (
 // AnswerRequest answers the character's open question.
 type AnswerRequest struct {
 	ID   string `json:"id" jsonschema:"mission identifier"`
-	Text string `json:"text" jsonschema:"what the character should know or do next, at most 400 characters"`
+	Text string `json:"text,omitempty" jsonschema:"what the character should know or do next, at most 400 characters"`
+	// Done agrees that a goal in the supervisor's own words is reached.
+	Done bool `json:"done,omitempty" jsonschema:"true, without text, to agree the goal is reached and end the mission; only while status says_done is true"`
 }
 
 // Answer gives the waiting character a reply and resumes the mission. It never
@@ -26,7 +29,16 @@ func (h *Host) Answer(ctx context.Context, req AnswerRequest) (PublicStatus, err
 	if !validID(req.ID) {
 		return PublicStatus{}, harness.InvalidError("id is required")
 	}
-	st, err := h.eng.Answer(ctx, req.ID, req.Text)
+	if req.Done && req.Text != "" {
+		return PublicStatus{}, harness.InvalidError("send done or text, not both")
+	}
+	var st mission.Status
+	var err error
+	if req.Done {
+		st, err = h.eng.Confirm(ctx, req.ID)
+	} else {
+		st, err = h.eng.Answer(ctx, req.ID, req.Text)
+	}
 	if err != nil {
 		return PublicStatus{}, classify(err)
 	}

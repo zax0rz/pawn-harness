@@ -67,7 +67,7 @@ or an event.
 
 `Scope.World` and `Scope.Character` are exact opaque strings (1–128 printable
 bytes, no whitespace). One open mission per scope is enforced by a partial
-unique index across processes. `Goal` is `water-bread` or `bread-water`; the
+unique index across processes. `Goal` is `water-bread`, `bread-water` or, in the live world, [your own words](mission.md#goals-in-your-own-words); the
 phases must be achieved in that order. `MaxSteps` (1–1 000 000) counts policy
 decisions. `MaxSpend` (0–1 000 000 000) is game coins. `Deadline` is an
 absolute instant, stored in UTC, and must lie in the future.
@@ -168,6 +168,14 @@ charged, never dispatched, and produce no `dispatch` event.
 | `fill skin fountain` | the goal is `bread-water` and no bread was ever observed (`order: buy bread first`); no fountain here (`no fountain here`); the skin is full (`skin already full`) |
 | `finish` | skin not full (`skin not full`); no bread (`no bread`) or more than one loaf (`unexpected bread count`); a phase is unverified (`order violated`); the current room key differs from the start room key (`not home`) |
 | anything not in `Options` | `invalid option` |
+
+A goal in your own words has no order, bread or water checks of its own. There
+`finish` is withheld only on the first decision and for three decisions after an
+earlier claim. Choosing it pauses the mission with `says it is done`, and only
+the guide can complete it.
+
+Opening a schema 1 database upgrades it to schema 2 in one transaction, so that
+`goal` can hold these words. Older binaries refuse a schema 2 database.
 
 A quote is valid only in the room where `list` produced it, until the room
 changes, the adapter reports a different price (including `0` after a

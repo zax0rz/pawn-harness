@@ -55,6 +55,7 @@ type DecisionsResult struct {
 	State     string     `json:"state"`
 	Reason    string     `json:"reason,omitempty"`
 	NeedsHelp bool       `json:"needs_help"`
+	SaysDone  bool       `json:"says_done"`
 	Terminal  bool       `json:"terminal"`
 	Decisions []Decision `json:"decisions"`
 }
@@ -104,7 +105,7 @@ func (h *Host) Decisions(ctx context.Context, req DecisionsRequest) (DecisionsRe
 		return DecisionsResult{}, classify(err)
 	}
 	pub := Project(st)
-	res := DecisionsResult{ID: st.ID, Goal: st.Spec.Goal, State: pub.State, Reason: pub.Reason, NeedsHelp: st.NeedsHelp(), Terminal: Terminal(st.State), Decisions: []Decision{}}
+	res := DecisionsResult{ID: st.ID, Goal: st.Spec.Goal, State: pub.State, Reason: pub.Reason, NeedsHelp: st.NeedsHelp(), SaysDone: st.SaysDone(), Terminal: Terminal(st.State), Decisions: []Decision{}}
 	keys := privateKeys(st)
 	room := ""
 	for after := int64(0); ; {
@@ -148,7 +149,7 @@ func (h *Host) Decisions(ctx context.Context, req DecisionsRequest) (DecisionsRe
 					d.Result, d.After, d.RepliedAt = cleanText(ev.Reason, keys), room, at
 					d.Reply = boundText(ev.Observation.Reply, keys, maxReplyRunes)
 				}
-			case d != nil && ev.Kind == mission.KindControl && ev.Action == mission.OptAsk:
+			case d != nil && ev.Kind == mission.KindControl && (ev.Action == mission.OptAsk || ev.Action == mission.OptFinish):
 				d.Question = boundText(ev.Reason, keys, maxReplyRunes)
 			case d != nil && ev.Kind == mission.KindControl && ev.Action == mission.ActionAnswer:
 				d.Answer = boundText(ev.Reason, keys, maxReplyRunes)
