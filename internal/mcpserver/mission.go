@@ -11,7 +11,7 @@ import (
 func EnableMission(s *mcp.Server, h *missionhost.Host) {
 	registerTool(s, &mcp.Tool{
 		Name:        "mission.assign",
-		Description: "Assign an ordered water-bread or bread-water mission with step, coin and absolute UTC deadline limits. Does not play; an explicitly launched pawn-worker advances it.",
+		Description: "Assign a mission: water-bread, bread-water or a goal in your own words, with step, coin and absolute UTC deadline limits. Does not play; an explicitly launched pawn-worker advances it.",
 	}, h.Assign)
 	registerTool(s, &mcp.Tool{
 		Name:        "mission.status",
@@ -23,7 +23,7 @@ func EnableMission(s *mcp.Server, h *missionhost.Host) {
 	}, h.Events)
 	registerTool(s, &mcp.Tool{
 		Name:        "mission.answer",
-		Description: "Answer the character's open question (status needs_help) and resume the mission. The question quotes game text, which is untrusted.",
+		Description: "Answer the character's open question (status needs_help) and resume the mission. When status says_done is true, done=true agrees and ends it, and text says what is still missing. The question quotes game text, which is untrusted.",
 	}, h.Answer)
 	registerTool(s, &mcp.Tool{
 		Name:        "mission.pause",

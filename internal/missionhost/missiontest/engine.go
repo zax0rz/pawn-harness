@@ -114,6 +114,21 @@ func (e *Engine) Answer(_ context.Context, id, text string) (mission.Status, err
 	return m.st, nil
 }
 
+func (e *Engine) Confirm(_ context.Context, id string) (mission.Status, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m, ok := e.missions[id]
+	if !ok {
+		return mission.Status{}, errors.New("mission not found")
+	}
+	if !m.st.SaysDone() {
+		return mission.Status{}, errors.New("conflict: mission is not waiting for an answer")
+	}
+	m.st.State, m.st.Reason = "completed", "completed"
+	e.add(m, "terminal", "finish", "completed", nil)
+	return m.st, nil
+}
+
 func (e *Engine) Events(_ context.Context, id string, after int64) ([]mission.Event, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

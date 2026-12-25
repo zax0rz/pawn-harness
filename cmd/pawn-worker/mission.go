@@ -164,6 +164,9 @@ func runMission(args []string) int {
 		writeMissionResult(os.Stdout, missionhost.WorkerResult{Status: st, Exit: "not_active"})
 		return 0
 	}
+	if ma.world == "synthetic" && mission.OwnWords(st.Goal) {
+		return missionFail(harness.InvalidError("the synthetic world only plays water-bread and bread-water"))
+	}
 	spec := mission.Spec{Scope: mission.Scope{World: st.World, Character: st.Character}}
 
 	switch ma.world {
@@ -271,6 +274,9 @@ func runLiveWith(ctx context.Context, d liveDeps, host *missionhost.Host, spec m
 	// Scope is checked before any login.
 	if err := cfg.CheckScope(spec); err != nil {
 		return missionFail(err)
+	}
+	if cfg.Detailed && mission.OwnWords(spec.Goal) {
+		return missionFail(harness.InvalidError("a goal in your own words needs PAWN_MISSION_VIEW=plain"))
 	}
 	// An owner who asked for a map gets it or an error, never a silent run without.
 	opts := harness.MissionPolicyOptions{Locate: host.Locate(ma.id), Plain: !cfg.Detailed}

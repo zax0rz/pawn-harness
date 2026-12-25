@@ -78,7 +78,14 @@ const (
 	askAfterHere  = 2
 	askAfterTries = 15
 
+	// A character with a goal in its supervisor's own words cannot finish by
+	// itself. Choosing finish pauses the mission with ReasonDone until Confirm,
+	// Answer or a control verb. It may say so again after a few more decisions.
+	ReasonDone      = "says it is done"
+	claimAfterTries = 3
+
 	ActionAnswer     = "answer"
+	ActionConfirm    = "confirm"
 	maxQuestionRunes = 600
 	helpRecentCount  = 3
 	helpReplyRunes   = 160
@@ -96,7 +103,7 @@ const (
 )
 
 const (
-	missionSchemaVersion = 1
+	missionSchemaVersion = 2
 	sqliteBusyCode       = 5
 	sqliteLockedCode     = 6
 	busyRetryBudget      = 5 * time.Second
@@ -115,20 +122,14 @@ const (
 	maxChoiceRunes       = 80
 )
 
-const missionSchemaSQL = `
-CREATE TABLE IF NOT EXISTS mission_meta (
-	key TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS missions (
+const missionTableColumns = `
 	id TEXT PRIMARY KEY,
 	revision INTEGER NOT NULL CHECK (revision >= 1),
 	state TEXT NOT NULL CHECK (state IN ('active','paused','completed','stopped','takeover','exhausted','escalated','unknown')),
 	reason TEXT NOT NULL DEFAULT '',
 	world TEXT NOT NULL,
 	character TEXT NOT NULL,
-	goal TEXT NOT NULL CHECK (goal IN ('water-bread','bread-water')),
+	goal TEXT NOT NULL CHECK (goal <> ''),
 	max_steps INTEGER NOT NULL CHECK (max_steps >= 1),
 	max_spend INTEGER NOT NULL CHECK (max_spend >= 0),
 	deadline TEXT NOT NULL,
@@ -144,7 +145,15 @@ CREATE TABLE IF NOT EXISTS missions (
 	cursor INTEGER NOT NULL DEFAULT 0 CHECK (cursor >= 0),
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
+`
+
+const missionSchemaSQL = `
+CREATE TABLE IF NOT EXISTS mission_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS missions (` + missionTableColumns + `);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_missions_open_scope
 	ON missions(world, character)
@@ -254,6 +263,9 @@ func (s *Store) init() error {
 				return err
 			}
 		}
+		if err := migrateGoals(ctx, conn); err != nil {
+			return err
+		}
 		if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE;"); err != nil {
 			return err
 		}
@@ -291,6 +303,71 @@ func (s *Store) init() error {
 		committed = true
 		return nil
 	}))
+}
+
+// migrateGoals rebuilds a version 1 missions table, whose goal column allows
+// only the two errands. SQLite cannot alter a CHECK. Foreign keys are off while
+// the table is replaced and are checked before the change is kept.
+func migrateGoals(ctx context.Context, conn *sql.Conn) (err error) {
+	old := func() (bool, error) {
+		var version string
+		err := conn.QueryRowContext(ctx, `SELECT value FROM mission_meta WHERE key = 'schema_version';`).Scan(&version)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return version == "1", err
+	}
+	var tables int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name IN ('mission_meta','missions');`).Scan(&tables); err != nil || tables < 2 {
+		return err
+	}
+	if v1, err := old(); err != nil || !v1 {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF;"); err != nil {
+		return err
+	}
+	defer func() {
+		if _, e := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys = ON;"); err == nil {
+			err = e
+		}
+	}()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE;"); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK;")
+		}
+	}()
+	// Another process may have done it while this one waited.
+	if v1, err := old(); err != nil || !v1 {
+		return err
+	}
+	for _, q := range []string{
+		`CREATE TABLE missions_v2 (` + missionTableColumns + `);`,
+		`INSERT INTO missions_v2(rowid, ` + missionColumns + `) SELECT rowid, ` + missionColumns + ` FROM missions;`,
+		`DROP TABLE missions;`,
+		`ALTER TABLE missions_v2 RENAME TO missions;`,
+		`UPDATE mission_meta SET value = '2' WHERE key = 'schema_version';`,
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	var broken int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(1) FROM pragma_foreign_key_check;`).Scan(&broken); err != nil {
+		return err
+	}
+	if broken != 0 {
+		return errors.New("mission storage upgrade would lose references")
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT;"); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 // write runs fn inside one BEGIN IMMEDIATE transaction, retrying transient
@@ -559,6 +636,7 @@ func (s *Store) Control(ctx context.Context, id, verb string) (Status, error) {
 				}
 				row.State = StateActive
 				row.Reason = ""
+				notYet(row)
 				if pi := row.Pending; pi != nil && pi.Kind == intentBuy {
 					// A reserved purchase is never closed on handback. Closing it
 					// kept the charge for a purchase the world never made (ledger
@@ -787,9 +865,11 @@ func normalizeSpec(spec Spec, now time.Time) (Spec, error) {
 	if err := validateScopePart(spec.Scope.Character, "character"); err != nil {
 		return Spec{}, err
 	}
-	if spec.Goal != GoalWaterBread && spec.Goal != GoalBreadWater {
-		return Spec{}, Invalid("goal must be water-bread or bread-water")
+	goal, err := CleanGoal(spec.Goal)
+	if err != nil {
+		return Spec{}, err
 	}
+	spec.Goal = goal
 	if spec.MaxSteps < 1 || spec.MaxSteps > maxStepsLimit {
 		return Spec{}, Invalid("max_steps must be between 1 and 1000000")
 	}
@@ -902,7 +982,7 @@ func (r *missionRow) request() Request {
 		Spec:    r.Spec,
 		Steps:   r.Steps,
 		Spent:   r.Spent,
-		Options: optionsFor(r.Current, r.mayAsk()),
+		Options: r.options(),
 		History: tail(r.History, historyInView),
 		Help:    slices.Clone(r.Progress.Help),
 	}
@@ -926,14 +1006,52 @@ func tail(h []string, n int) []string {
 // the option back until the character has tried and got nowhere. Seeing no way
 // out needs no trying.
 func (r *missionRow) mayAsk() bool {
-	if r.Current == nil || len(r.Progress.Help) >= MaxAsks || r.Steps+1 >= r.Spec.MaxSteps {
+	if r.Current == nil || r.asked() >= MaxAsks || r.Steps+1 >= r.Spec.MaxSteps {
 		return false
 	}
+	return len(r.Current.Exits) == 0 || r.Progress.Tries[r.Current.RoomKey] >= askAfterHere || r.tries() >= askAfterTries
+}
+
+func (r *missionRow) tries() int {
 	total := 0
 	for _, n := range r.Progress.Tries {
 		total += n
 	}
-	return len(r.Current.Exits) == 0 || r.Progress.Tries[r.Current.RoomKey] >= askAfterHere || total >= askAfterTries
+	return total
+}
+
+// asked counts the questions, leaving out claims to be done.
+func (r *missionRow) asked() int {
+	n := 0
+	for _, h := range r.Progress.Help {
+		if !h.Done {
+			n++
+		}
+	}
+	return n
+}
+
+// options is the menu. A goal in the supervisor's own words need not be about
+// bread, so its menu holds a purchase or a fill only where one can be made, and
+// finish only when the character has done something since it last said so.
+func (r *missionRow) options() []string {
+	opts := optionsFor(r.Current, r.mayAsk())
+	if !OwnWords(r.Spec.Goal) {
+		return opts
+	}
+	n := len(r.Progress.Help)
+	claimed := n > 0 && r.Progress.Help[n-1].Done
+	return slices.DeleteFunc(opts, func(o string) bool {
+		switch o {
+		case OptHelpFill, OptHelpBuy:
+			return true
+		case OptBuy, OptFill:
+			return guardReason(r, o) != ""
+		case OptFinish:
+			return r.Steps == 0 || claimed && r.tries() < claimAfterTries
+		}
+		return false
+	})
 }
 
 func (r *missionRow) countTry() {

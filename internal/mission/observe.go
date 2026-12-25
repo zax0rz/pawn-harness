@@ -116,7 +116,7 @@ func applyObservation(row *missionRow, obs Observation, origin, action string) [
 	if row.Start == nil {
 		start := obs
 		row.Start = &start
-		if obs.Bread != 0 || obs.Skin != SkinEmpty {
+		if !OwnWords(row.Spec.Goal) && (obs.Bread != 0 || obs.Skin != SkinEmpty) {
 			row.State = StateEscalated
 			row.Reason = "precondition: fresh start requires zero bread and empty skin"
 			return append(events, Event{Kind: KindTerminal, Reason: row.Reason, Step: row.Steps})
@@ -377,7 +377,7 @@ func completionReason(row *missionRow) string {
 // spendImpossible reports that the bread phase still needs a purchase while no
 // budget remains.
 func spendImpossible(row *missionRow) bool {
-	return row.Progress.BreadAt == 0 && row.Spent >= row.Spec.MaxSpend
+	return !OwnWords(row.Spec.Goal) && row.Progress.BreadAt == 0 && row.Spent >= row.Spec.MaxSpend
 }
 
 // intentKind classifies a dispatchable option. Commands without a

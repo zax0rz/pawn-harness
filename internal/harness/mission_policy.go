@@ -232,8 +232,11 @@ func (p *MissionPolicy) Choose(ctx context.Context, req mission.Request) (string
 	if !validMissionScope(req.Spec.Scope) {
 		return "", errors.New("valid world and character scope required")
 	}
-	if req.Spec.Goal != MissionGoalWaterBread && req.Spec.Goal != MissionGoalBreadWater {
-		return "", errors.New("goal must be water-bread or bread-water")
+	if goal, err := mission.CleanGoal(req.Spec.Goal); err != nil || goal != req.Spec.Goal {
+		return "", errors.New("valid goal required")
+	}
+	if mission.OwnWords(req.Spec.Goal) && !p.opts.Plain {
+		return "", errors.New("a goal in your own words needs the plain view")
 	}
 	if len(req.Options) == 0 {
 		return "", errors.New("mission options menu is empty")

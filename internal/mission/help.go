@@ -12,7 +12,7 @@ import (
 // only picks options, so the question is built from the mission's own record.
 // Room and exit names are game text.
 func helpQuestion(row *missionRow) string {
-	p, o := row.Progress, *row.Current
+	p := row.Progress
 	water, bread := "fill the water skin", "buy one loaf of bread"
 	first, second := water, bread
 	firstDone, secondDone := p.WaterAt != 0, p.BreadAt != 0
@@ -26,6 +26,27 @@ func helpQuestion(row *missionRow) string {
 	case !secondDone:
 		task = second
 	}
+	if OwnWords(row.Spec.Goal) {
+		task = row.Spec.Goal
+	}
+	return questionAbout(row, "Stuck trying to "+strings.TrimRight(task, ".")+".")
+}
+
+// doneQuestion asks whether a goal in the supervisor's own words is reached.
+func doneQuestion(row *missionRow) string {
+	return questionAbout(row, "I think this is done: "+strings.TrimRight(row.Spec.Goal, ".")+".")
+}
+
+// notYet records in the history that a claim to be done was not accepted.
+func notYet(row *missionRow) {
+	n, h := len(row.Progress.Help), len(row.History)
+	if n > 0 && row.Progress.Help[n-1].Done && h > 0 && row.History[h-1] == OptFinish {
+		settleHistory(row, OptFinish, OptFinish+" (your guide says not yet)")
+	}
+}
+
+func questionAbout(row *missionRow, lead string) string {
+	o := *row.Current
 	exits := make([]string, 0, len(o.Exits))
 	for _, e := range o.Exits {
 		exits = append(exits, e.Direction)
@@ -37,8 +58,8 @@ func helpQuestion(row *missionRow) string {
 	if o.Bread > 0 {
 		loaves = fmt.Sprintf("%d bread", o.Bread)
 	}
-	q := fmt.Sprintf("Stuck trying to %s. In: %s. Exits: %s. Carrying: %d coins, %s, water skin %s.",
-		task, sanitizeText(o.Room, 80), strings.Join(exits, ", "), o.Gold, loaves, o.Skin)
+	q := fmt.Sprintf("%s In: %s. Exits: %s. Carrying: %d coins, %s, water skin %s.",
+		lead, sanitizeText(o.Room, 80), strings.Join(exits, ", "), o.Gold, loaves, o.Skin)
 	// The game often says why, and only the character heard it.
 	if n := len(row.History); n > 0 && strings.HasSuffix(row.History[n-1], noMovement) && o.Reply != "" {
 		q += fmt.Sprintf(" The game said: \"%s\"", sanitizeText(strings.ReplaceAll(o.Reply, `"`, "'"), helpReplyRunes))
@@ -80,6 +101,7 @@ func (s *Store) Answer(ctx context.Context, id, text string) (Status, error) {
 		now := s.now()
 		events := []Event{{Kind: KindControl, Action: ActionAnswer, Reason: text, Step: row.Steps}}
 		row.Progress.Help[n-1].Answer = text
+		notYet(row)
 		row.State, row.Reason = StateActive, ""
 		if now.After(row.Spec.Deadline) {
 			events = append(events, exhaust(row, "deadline")...)
@@ -89,6 +111,49 @@ func (s *Store) Answer(ctx context.Context, id, text string) (Status, error) {
 			return err
 		}
 		if err := appendEvents(ctx, conn, row, events, now); err != nil {
+			return err
+		}
+		status = row.status()
+		return nil
+	})
+	if err != nil {
+		return Status{}, err
+	}
+	return status, nil
+}
+
+// Confirm completes a mission whose character says its goal is reached. Only
+// the supervisor can: the store cannot check a goal in someone's own words.
+func (s *Store) Confirm(ctx context.Context, id string) (Status, error) {
+	if err := validateID(id); err != nil {
+		return Status{}, err
+	}
+	var status Status
+	err := s.write(ctx, func(conn *sql.Conn) error {
+		row, err := loadMission(ctx, conn, id)
+		if err != nil {
+			return err
+		}
+		if row == nil {
+			return ErrNotFound
+		}
+		status = row.status()
+		if row.State == StateCompleted && OwnWords(row.Spec.Goal) {
+			return nil
+		}
+		if !status.SaysDone() {
+			return newError(CodeConflict, ErrNoQuestion.Message, ErrNoQuestion)
+		}
+		now := s.now()
+		row.State, row.Reason = StateCompleted, StateCompleted
+		row.Revision++
+		if err := saveMission(ctx, conn, row, now); err != nil {
+			return err
+		}
+		if err := appendEvents(ctx, conn, row, []Event{
+			{Kind: KindControl, Action: ActionConfirm, Reason: "the supervisor agrees", Step: row.Steps},
+			{Kind: KindTerminal, Action: OptFinish, Reason: StateCompleted, Step: row.Steps},
+		}, now); err != nil {
 			return err
 		}
 		status = row.status()
