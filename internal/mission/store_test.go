@@ -80,7 +80,7 @@ func TestOpenLeavesHarnessSchemaAlone(t *testing.T) {
 		}
 		names = append(names, name)
 	}
-	if strings.Join(names, ",") != "mission_events,mission_meta,missions,runs" {
+	if strings.Join(names, ",") != "mission_choices,mission_events,mission_meta,missions,runs" {
 		t.Fatalf("tables = %v", names)
 	}
 }

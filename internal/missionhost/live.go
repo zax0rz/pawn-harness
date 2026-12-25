@@ -208,5 +208,6 @@ func (c *Chooser) Choose(ctx context.Context, prompt string, options []string) (
 	if _, ok := criteria[r.Choice]; !ok {
 		return "", errors.New("model returned an option outside the menu")
 	}
+	mission.ReportOdds(ctx, gemini.Model, r.Probabilities)
 	return r.Choice, nil
 }

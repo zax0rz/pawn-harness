@@ -23,6 +23,7 @@ Every operation reads one JSON object and writes one JSON line, with the same ex
 | `mission.status` | `id` | Persisted state, progress, limits and `cursor`. |
 | `mission.events` | `id`, `after`, optional `limit` (default 100, max 500), optional `wait_ms` (max 30000) | Events with `seq > after`, in order. With `wait_ms`, an empty page waits up to that long for the next event unless the mission is terminal. |
 | `mission.answer` | `id`, `text` (1–400 characters) | Answers the open question and resumes the mission. `conflict` when no question is open. |
+| `mission.decisions` | `id`, or `world`, `character` and optional `at` (RFC 3339, default now) | CLI only. The owner's view of one mission: every option with the model's odds, the choice and the game's reply. See [Watching the decisions](#watching-the-decisions). |
 | `mission.wait` | `id`, optional `timeout_s` (default 3600, max 86400), optional `stall_s` (default 300) | CLI only. Blocks until the mission needs attention, then prints `why` and the status. |
 | `mission.pause` | `id` | `active` → `paused`. The worker dispatches nothing while paused. |
 | `mission.resume` | `id` | `paused` → `active`, or hands back after `takeover`. Dispatches nothing itself. |
@@ -35,13 +36,25 @@ States: `active`, `paused`, `takeover` and `unknown` are open. `completed`, `sto
 
 ### Asking for help
 
-The player can choose `ask for help`. This pauses the mission with reason `asked for help` and sets `needs_help` in the status. The decision model only picks options, so the store writes the question from its own record: the unfinished task, room, exits, what is carried and the last few actions. Room names in it are game text, so treat them as untrusted data.
+The player can choose `ask for help`. This pauses the mission with reason `asked for help` and sets `needs_help` in the status. The decision model only picks options, so the store writes the question from its own record: the unfinished task, room, exits, what is carried and the last few actions. If the last move went nowhere, the question also quotes up to 160 characters of what the game said, such as a guard blocking the way. Room names and that quote are game text, which other players can write, so treat them as untrusted data.
 
 `mission.answer` stores the reply, resumes the mission and shows the reply to the player in every later decision. A repeated answer changes nothing. `resume` continues without an answer, and `takeover` lets a person handle it by hand. A mission allows three questions. Asking costs a step and is not offered on the last one.
 
 The option appears only once the character has tried and got nowhere: on the third decision in the same room, or after 15 decisions, counted from the start, the last question or the last finished task. With no visible exit it is offered at once. `escalate` still ends the mission.
 
 A paused character stays where it is. The mission deadline keeps running. Only a worker started with `--mission-follow` is still there to act on the answer. Otherwise launch another.
+
+### Watching the decisions
+
+`mission.decisions` is for a person, or a screen they are looking at, on the machine that runs the character:
+
+```sh
+echo '{"world":"WORLD","character":"NAME"}' | PAWN_MISSION=1 PAWN_DB=/abs/pawn.db pawn mission.decisions --json
+```
+
+It returns the steps so far, oldest first. Each has the room, the `options` with their `odds`, the `choice`, `blocked` when the harness did not send it, the `result`, the game's `reply` and any `question` and `answer`. With `world` and `character` it picks the last mission started by `at`, so a recording can find the mission that was running then. If there was none, `id` is empty. Odds are missing when the policy gave none, and steps recorded by older versions have no options.
+
+This is the only operation that carries model output and game replies. Replies can quote other players. It is not offered over MCP, and its output should stay on the owner's machine.
 
 ### Being woken
 
@@ -61,7 +74,7 @@ An agent whose host resumes it when a background command exits can start `missio
 
 ### What clients never see
 
-Responses project observations to room name, exits, gold, bread, skin, a listed price and fountain visibility. They never include the private room key, raw game replies, prompts, model output, credentials or file paths. Text from the store is stripped of control and escape sequences, bounded to 160 characters and scrubbed of any room key the host knows. Store errors are reduced to their code and a sanitized message. `at_start` is derived by the host from the store's internal view (which keeps the private room key) and projected as a boolean on every observation in `mission.status` and `mission.events`; the key itself never reaches a client. Control responses do not carry it. Only the store's verified `completed` proves the goal; `at_start` is a convenience for supervisors.
+Except for the owner-only `mission.decisions` command, responses project observations to room name, exits, gold, bread, skin, a listed price and fountain visibility. They never include the private room key, raw game replies, prompts, model output, credentials or file paths. Text from the store is stripped of control and escape sequences, bounded to 160 characters and scrubbed of any room key the host knows. Store errors are reduced to their code and a sanitized message. `at_start` is derived by the host from the store's internal view (which keeps the private room key) and projected as a boolean on every observation in `mission.status` and `mission.events`; the key itself never reaches a client. Control responses do not carry it. Only the store's verified `completed` proves the goal; `at_start` is a convenience for supervisors.
 
 ## Worker
 

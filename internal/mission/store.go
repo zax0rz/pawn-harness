@@ -78,9 +78,11 @@ const (
 	askAfterHere  = 2
 	askAfterTries = 15
 
-	actionAnswer     = "answer"
-	maxQuestionRunes = 400
+	ActionAnswer     = "answer"
+	maxQuestionRunes = 600
 	helpRecentCount  = 3
+	helpReplyRunes   = 160
+	noMovement       = "(no movement)"
 )
 
 // Event kinds.
@@ -159,6 +161,14 @@ CREATE TABLE IF NOT EXISTS mission_events (
 	at TEXT NOT NULL,
 	observation_json TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (mission_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS mission_choices (
+	mission_id TEXT NOT NULL,
+	seq INTEGER NOT NULL,
+	choice_json TEXT NOT NULL,
+	PRIMARY KEY (mission_id, seq),
+	FOREIGN KEY (mission_id, seq) REFERENCES mission_events(mission_id, seq)
 );
 `
 

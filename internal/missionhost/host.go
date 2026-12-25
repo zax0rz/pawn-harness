@@ -35,7 +35,7 @@ const (
 	defaultEventPage = 100
 	maxEventPage     = 500
 	maxTextRunes     = 160
-	maxHelpRunes     = 420
+	maxHelpRunes     = 620
 	maxIDLen         = 128
 	maxWaitMS        = 30000
 	longPollInterval = 250 * time.Millisecond
